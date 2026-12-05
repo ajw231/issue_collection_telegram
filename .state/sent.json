@@ -61,6 +61,25 @@
       "failed_sectors": [
         "food"
       ]
+    },
+    "2026-12-06T07:00:half_day": {
+      "status": "in_progress",
+      "hashes": [
+        "82f0ace9ffad4f0b8ead7605",
+        "e64ad51663b6b8614a85702a",
+        "eacfa42ce8a600d3afee72ce",
+        "4b1b463f1919052c7ba0e720",
+        "3e923171fdf0b6a9b5f87902",
+        "0c23fb5991f4c305b9f6974a"
+      ],
+      "parts": [
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready"
+      ]
     }
   },
   "articles": {
