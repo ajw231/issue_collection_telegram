@@ -1,21 +1,21 @@
-name: AI Consumer Briefing
+name: Industry Briefing
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'pair=대화방 번호, check=연결, preview=미리보기, send=발송, retry_ai/consumer=실패 분야 보충'
+        description: 'pair=대화방 번호, check=연결, preview=미리보기, send=발송, retry_failed=실패 부문 보충'
         required: true
         default: check
         type: choice
-        options: [pair, check, sources, preview, send, retry_ai, retry_consumer]
+        options: [pair, check, sources, preview, send, retry_failed]
       pair_code:
         description: 'pair 모드만: 봇에 보낸 /setup 뒤의 영문·숫자 12자 이상 코드'
         required: false
         type: string
   schedule:
-    # 22:10 UTC = 다음 날 07:10 KST. 준비 후 07:30까지 대기.
-    - cron: '10 22 * * *'
+    # 10:00/22:00 UTC = 19:00/다음 날 07:00 KST. 집계 후 전송; 지연 가능.
+    - cron: '0 10,22 * * *'
 
 permissions:
   contents: read

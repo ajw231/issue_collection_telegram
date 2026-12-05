@@ -11,6 +11,7 @@ import sys
 import time
 
 from .core import KST, choose_candidates, digest, diversify_issues, render_messages, validate_issues, window_for
+from .pipeline import build_groups
 from .services import DeliveryUncertain, Gemini, Http, ServiceError, Telegram, collect, collect_corroboration, enrich
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -112,71 +113,82 @@ def build(config, sources, now, http, journal):
     print("뉴스 목록 수집 중...", flush=True)
     pool, coverage = collect(sources, config, start, end, http)
     selected = {}
+    primary_sources = {s['id'] for s in sources if not s.get('supplemental')}
     for sector in config["sectors"]:
-        for article in choose_candidates(pool, sector, config["max_candidates_per_sector"]):
+        for article in choose_candidates(pool, sector, config["max_candidates_per_sector"], primary_sources):
             selected[article.url] = article
     print(f"기간 내 후보 {len(pool)}건, 본문 확인 대상 {len(selected)}건", flush=True)
     articles = enrich(list(selected.values()), sources, config, http)
     # Keep today's partially sent plan stable; only suppress completed earlier windows.
     day = end.date().isoformat()
-    articles = [a for a in articles if journal.data["articles"].get(a.id, day) >= day]
+    stamp = end.isoformat() if config['window'] == 'half_day' else day
+    sent = journal.data['articles']
+    articles = [a for a in articles if a.id not in sent or
+                (sent[a.id] >= stamp and not config.get('exclude_same_window'))]
     report = {"date": day, "window": config["window"], "start": start.isoformat(), "end": end.isoformat(),
               "window_label": f"{start:%m/%d %H:%M} ~ {end:%m/%d %H:%M} KST (종료 시각 미포함)",
               "coverage": coverage, "issues": [], "sector_errors": {}, "rejected": 0,
               "input_source_stats": {}, "crosschecks": {}, "quality_warnings": {}}
-    if not any(row["status"] != "failed" for row in coverage):
-        raise ServiceError("모든 정보원 수집 실패. 정상 브리핑을 만들지 않았습니다")
+    if config['window'] == 'half_day':
+        report['edition'] = '오전판' if end.hour == 7 else '저녁판'
+    if not pool and not any(row["status"] != "failed" for row in coverage):
+        report['sector_errors'] = {s: '모든 정보원 수집 실패' for s in config['sectors']}
+        report.update(model_calls=0, model_attempts=0, model_retries=0, usage=[], candidate_count=0)
+        return report
     model = Gemini(http, config)
     print("Gemini 모델: " + model.model, flush=True)
-    used_ids = set()
-    for sector in config["sectors"]:
-        chosen = choose_candidates(articles, sector, config["max_candidates_per_sector"])
-        counts = {}
-        for a in chosen:
-            row = counts.setdefault(a.source_name, {'region': a.region, 'candidates': 0, 'body': 0, 'feed_excerpt': 0, 'headline': 0, 'preview': 0})
-            row['candidates'] += 1
-            row[a.evidence_scope] = row.get(a.evidence_scope, 0) + 1
-        report['input_source_stats'][sector] = counts
-        print(config['sectors'][sector]['name'] + ' 입력 출처: ' + ', '.join(f'{name} {row["candidates"]}건' for name, row in counts.items()), flush=True)
-        if not chosen:
-            relevant_sources = {s["id"] for s in sources if sector in s["sectors"] and not s.get("supplemental")}
-            if not any(row["id"] in relevant_sources and row["status"] != "failed" for row in coverage):
-                report["sector_errors"][sector] = "기본 정보원 수집 실패"
-            continue
-        try:
-            print(config["sectors"][sector]["name"] + " 요약·근거 검수 중...", flush=True)
-            raw = model.summarize(chosen, sector, config)
-            issues, rejected = validate_issues(raw, chosen, sector, config)
-            report["rejected"] += rejected
-            counterparts, checks = collect_corroboration(issues, pool, sources, config, sector, start, end, http)
-            existing_urls = {a.url for a in chosen}
-            extra = [a for a in counterparts if a.url not in existing_urls]
-            extra = enrich(extra, sources, config, http) if extra else []
-            review_articles = list({a.url: a for a in [*chosen, *extra]}.values())
-            report['crosschecks'][sector] = checks
-            print(f"추가 대조 후보 {len(extra)}건, 검색 실행 {sum(x['status'] != 'pool_only' for x in checks)}회", flush=True)
-            audited = model.audit(issues, review_articles, sector, config)
-            report["rejected"] += max(0, len(issues) - len(audited))
-            audited = diversify_issues(audited, config['max_issues_per_sector'])
-            for issue in audited:
-                if set(issue["article_ids"]) & used_ids:
-                    continue
-                used_ids.update(issue["article_ids"])
-                report["issues"].append(issue)
-            selected_issues = [i for i in report['issues'] if i['sector'] == sector]
-            names = {s['name'] for i in selected_issues for s in i['sources']}
-            regions = {s.get('region') for i in selected_issues for s in i['sources']}
-            warnings = []
-            if len(names) == 1 and len(selected_issues) >= 2:
-                warnings.append('선정 기사 출처가 ' + next(iter(names)) + ' 1곳에 집중됐습니다.')
-            if selected_issues and not any(i['label'] in ('복수 출처 대조·자동', '공식 원문 대조·자동') for i in selected_issues):
-                warnings.append('이번 선정 결과에 복수·공식 출처 대조를 통과한 이슈가 없습니다.')
-            if selected_issues and '해외' not in regions and any(a.region == '해외' for a in chosen):
-                warnings.append('해외 후보는 검토했으나 이번 선정 결과에는 포함되지 않았습니다.')
-            report['quality_warnings'][sector] = warnings
-        except (ServiceError, ValueError) as error:
-            report["sector_errors"][sector] = str(error)
-            print(config["sectors"][sector]["name"] + " 요약·검수 실패: " + str(error), flush=True)
+    if config.get('groups'):
+        build_groups(config, sources, start, end, http, pool, articles, coverage, report, model)
+    else:
+        used_ids = set()
+        for sector in config["sectors"]:
+            chosen = choose_candidates(articles, sector, config["max_candidates_per_sector"])
+            counts = {}
+            for a in chosen:
+                row = counts.setdefault(a.source_name, {'region': a.region, 'candidates': 0, 'body': 0, 'feed_excerpt': 0, 'headline': 0, 'preview': 0})
+                row['candidates'] += 1
+                row[a.evidence_scope] = row.get(a.evidence_scope, 0) + 1
+            report['input_source_stats'][sector] = counts
+            print(config['sectors'][sector]['name'] + ' 입력 출처: ' + ', '.join(f'{name} {row["candidates"]}건' for name, row in counts.items()), flush=True)
+            if not chosen:
+                relevant_sources = {s["id"] for s in sources if sector in s["sectors"] and not s.get("supplemental")}
+                if not any(row["id"] in relevant_sources and row["status"] != "failed" for row in coverage):
+                    report["sector_errors"][sector] = "기본 정보원 수집 실패"
+                continue
+            try:
+                print(config["sectors"][sector]["name"] + " 요약·근거 검수 중...", flush=True)
+                raw = model.summarize(chosen, sector, config)
+                issues, rejected = validate_issues(raw, chosen, sector, config)
+                report["rejected"] += rejected
+                counterparts, checks = collect_corroboration(issues, pool, sources, config, sector, start, end, http)
+                existing_urls = {a.url for a in chosen}
+                extra = [a for a in counterparts if a.url not in existing_urls]
+                extra = enrich(extra, sources, config, http) if extra else []
+                review_articles = list({a.url: a for a in [*chosen, *extra]}.values())
+                report['crosschecks'][sector] = checks
+                print(f"추가 대조 후보 {len(extra)}건, 검색 실행 {sum(x['status'] != 'pool_only' for x in checks)}회", flush=True)
+                audited = model.audit(issues, review_articles, sector, config)
+                report["rejected"] += max(0, len(issues) - len(audited))
+                audited = diversify_issues(audited, config['max_issues_per_sector'])
+                for issue in audited:
+                    if set(issue["article_ids"]) & used_ids:
+                        continue
+                    used_ids.update(issue["article_ids"])
+                    report["issues"].append(issue)
+                selected_issues = [i for i in report['issues'] if i['sector'] == sector]
+                names = {s['name'] for i in selected_issues for s in i['sources']}
+                regions = {s.get('region') for i in selected_issues for s in i['sources']}
+                warnings = []
+                if len(names) == 1 and len(selected_issues) >= 2:
+                    warnings.append('선정 기사 출처가 ' + next(iter(names)) + ' 1곳에 집중됐습니다.')
+                if selected_issues and not any(i['label'] in ('복수 출처 대조·자동', '공식 원문 대조·자동') for i in selected_issues):
+                    warnings.append('이번 선정 결과에 복수·공식 출처 대조를 통과한 이슈가 없습니다.')
+                if selected_issues and '해외' not in regions and any(a.region == '해외' for a in chosen):
+                    warnings.append('해외 후보는 검토했으나 이번 선정 결과에는 포함되지 않았습니다.')
+                report['quality_warnings'][sector] = warnings
+            except (ServiceError, ValueError) as error:
+                report["sector_errors"][sector] = str(error)
+                print(config["sectors"][sector]["name"] + " 요약·검수 실패: " + str(error), flush=True)
     report["model_calls"] = model.calls
     report["model_attempts"] = model.attempts
     report["model_retries"] = model.retries
@@ -196,14 +208,16 @@ def export_report(report, messages):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="AI·소비재 뉴스 브리핑")
-    parser.add_argument("mode", choices=["pair", "check", "sources", "preview", "send", "scheduled", "retry_ai", "retry_consumer"])
+    parser = argparse.ArgumentParser(description="산업별 12시간 뉴스 브리핑")
+    parser.add_argument("mode", choices=["pair", "check", "sources", "preview", "send", "scheduled", "retry_failed", "retry_ai", "retry_consumer"])
     parser.add_argument("--state", default=".state/sent.json")
     args = parser.parse_args(argv)
-    print("실행 버전: telegram-quality-v4", flush=True)
+    print("실행 버전: telegram-industry-v5", flush=True)
     config = read_json(ROOT / "config.json")
     sources = read_json(ROOT / "sources.json")
     repair_sector = {'retry_ai': 'ai', 'retry_consumer': 'consumer'}.get(args.mode)
+    if repair_sector and config.get('groups'):
+        raise ServiceError('새 산업별 구성에서는 retry_failed 모드를 사용하세요')
     if repair_sector:
         config['sectors'] = {repair_sector: config['sectors'][repair_sector]}
         sources = [s for s in sources if repair_sector in s['sectors']]
@@ -229,9 +243,9 @@ def main(argv=None):
         articles, coverage = collect(sources, config, start, end, http)
         write_json(ROOT / "output" / "source-health.json", {"window_start": start.isoformat(), "window_end": end.isoformat(), "sources": coverage, "candidates": len(articles)})
         for item in coverage:
-            print(f"{item['name']}: {item['status']}, 기간 내 후보 {item['usable']}건")
+            print(f"{item['name']}: {item['status']}, RSS 후보 {item['usable']}건, 부문 검색 {item.get('sector_discovered', 0)}건")
         return 0 if any(x["status"] != "failed" for x in coverage) else 1
-    sending = args.mode in ("send", "scheduled", "retry_ai", "retry_consumer")
+    sending = args.mode in ("send", "scheduled", "retry_failed", "retry_ai", "retry_consumer")
     chat = require_chat() if sending else None
     telegram = Telegram(http) if sending else None
     if sending:
@@ -241,16 +255,34 @@ def main(argv=None):
         raise ServiceError("발송 이력 경로는 프로젝트 안에 있어야 합니다")
     persist = sending and os.getenv("STATE_COMMIT_ENABLED") == "true"
     journal = Journal(state_path, persist)
-    base_key = end.date().isoformat() + ":" + config["window"]
+    base_key = (end.strftime('%Y-%m-%dT%H:%M') if config['window'] == 'half_day' else end.date().isoformat()) + ':' + config['window']
+    repair_sectors = [repair_sector] if repair_sector else []
+    if args.mode == 'retry_failed':
+        pending = [(k, v) for k, v in journal.data['deliveries'].items()
+                   if ':repair:' not in k and k.endswith(':' + config['window'])
+                   and v.get('status') == 'complete' and v.get('failed_sectors')]
+        if not pending:
+            print('보충할 실패 분야가 없습니다. 전체 실패로 발송 전 중단됐다면 send를 실행하세요.')
+            return 0
+        base_key, old = max(pending, key=lambda kv: kv[0])
+        end = datetime.fromisoformat(base_key.rsplit(':' + config['window'], 1)[0]).replace(tzinfo=KST)
+        now = end
+        repair_sectors = [s for s in old['failed_sectors'] if s in config['sectors']]
+        if not repair_sectors:
+            raise ServiceError('기존 실패 분야와 현재 구성의 분야가 다릅니다')
+        config['sectors'] = {s: config['sectors'][s] for s in repair_sectors}
+        config['exclude_same_window'] = True
+        sources = [s for s in sources if set(s['sectors']) & set(repair_sectors)]
+        repair_sector = digest('|'.join(sorted(repair_sectors)))
     key = base_key + ':repair:' + repair_sector if repair_sector else base_key
     base_record = journal.data['deliveries'].get(base_key, {})
-    if repair_sector and base_record.get('status') == 'complete' and 'failed_sectors' in base_record and repair_sector not in base_record['failed_sectors']:
+    if args.mode != 'retry_failed' and repair_sector and base_record.get('status') == 'complete' and 'failed_sectors' in base_record and repair_sector not in base_record['failed_sectors']:
         print('이 분야는 이미 정상 발송됐습니다. 중복 보충하지 않습니다.')
         return 0
     if sending and journal.completed(key):
         failed = journal.data['deliveries'][key].get('failed_sectors', [])
         if failed:
-            print('이 기간은 부분 발송됐습니다. 미완료 분야: ' + ', '.join(failed) + '. retry_ai 또는 retry_consumer로 보충하세요.')
+            print('이 기간은 부분 발송됐습니다. 미완료 분야: ' + ', '.join(failed) + '. retry_failed 모드로 보충하세요.')
         else:
             print("이 집계 기간의 브리핑은 이미 발송 완료했습니다. 재발송하지 않습니다.")
         return 1 if failed else 0
@@ -267,18 +299,11 @@ def main(argv=None):
         return 1 if report["sector_errors"] else 0
     if len(report["sector_errors"]) == len(config["sectors"]):
         raise ServiceError("요청한 모든 분야의 요약에 실패해 브리핑 전송을 중단했습니다. output/report.json 확인")
-    if args.mode == "scheduled":
-        target = now.replace(hour=config["delivery_hour"], minute=config["delivery_minute"], second=0, microsecond=0)
-        delay = (target - datetime.now(KST)).total_seconds()
-        if delay > 3600:
-            raise ServiceError("발송 시각까지 1시간 이상 남았습니다. 예약 실행 시각을 확인하세요")
-        while delay > 0:
-            time.sleep(min(delay, 20))
-            delay = (target - datetime.now(KST)).total_seconds()
     count = send_once(journal, key, messages, telegram, chat,
-                      {i for issue in report["issues"] for i in issue["article_ids"]}, report["date"], report['sector_errors'])
-    if repair_sector and not report['sector_errors'] and repair_sector in base_record.get('failed_sectors', []):
-        base_record['failed_sectors'].remove(repair_sector)
+                      {i for issue in report["issues"] for i in issue["article_ids"]}, (report.get("end", end.isoformat()) if config["window"] == "half_day" else report["date"]), report['sector_errors'])
+    if repair_sectors and base_record.get('failed_sectors'):
+        succeeded = set(repair_sectors) - set(report['sector_errors'])
+        base_record['failed_sectors'] = [s for s in base_record['failed_sectors'] if s not in succeeded]
         journal.save()
     print(f"텔레그램 메시지 {count}개 발송 완료")
     if report['sector_errors']:

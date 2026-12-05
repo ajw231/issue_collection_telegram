@@ -127,7 +127,9 @@ def _collect_sequential(source_list, config, start, end, http):
                 rows = feed_entries(raw)
                 status["status"] = "discovery_only" if not direct_success else "ok"
                 for row in rows:
-                    if not start <= row["published"] < end or not domain_allowed(row["url"], ["news.google.com"]):
+                    if (not start <= row["published"] < end
+                            or not domain_allowed(row["url"], ["news.google.com", *source['domains']])
+                            or not domain_allowed(row['source_url'], source['domains'])):
                         continue
                     sectors = relevant_sectors(row["title"], "", source, config)
                     if not sectors:
@@ -151,7 +153,69 @@ def collect(source_list, config, start, end, http):
             for article in articles:
                 merged.setdefault(article.url, article)
             coverage.extend(statuses)
+    # Always search each sector in both languages, even if a broad RSS feed had hits.
+    if config.get('sector_discovery'):
+        additions, search_status = discover_sectors(source_list, config, start, end, http)
+        for article in additions:
+            old = merged.get(article.url)
+            if old:
+                old.sectors = sorted(set(old.sectors + article.sectors))
+            else:
+                merged[article.url] = article
+        for row in coverage:
+            relevant = [s for s in search_status if row['id'] in s['source_ids']]
+            row['sector_searches'] = relevant
+            added = sum(a.source_id == row['id'] for a in additions)
+            row['sector_discovered'] = added
+            if row['status'] == 'failed' and added:
+                row['status'] = 'discovery_only'
     return list(merged.values()), coverage
+
+
+def discover_sectors(source_list, config, start, end, http):
+    jobs = []
+    for sector, details in config['sectors'].items():
+        for language in ('ko', 'en'):
+            publishers = [s for s in source_list if sector in s['sectors'] and s['language'] == language]
+            if publishers:
+                jobs.append((sector, details, language, publishers))
+    def one(job):
+        sector, details, language, publishers = job
+        client = Http(http.timeout) if type(http) is Http else http
+        domains = sorted({d for s in publishers for d in s['domains']})
+        # Curated company and product names, never arbitrary feed text, form discovery queries.
+        terms = details['search_terms'][language]
+        query = '(' + ' OR '.join('"' + term.replace('"', '') + '"' for term in terms) + ') ('
+        query += ' OR '.join('site:' + d for d in domains) + ') when:2d'
+        url = discovery_url({'discovery_query': query, 'language': language})
+        status = {'sector': sector, 'language': language, 'source_ids': [s['id'] for s in publishers],
+                  'status': 'failed', 'usable': 0}
+        articles = []
+        try:
+            raw, _, _ = client.fetch(url, ['news.google.com'])
+            status['status'] = 'ok'
+            for row in feed_entries(raw):
+                if not start <= row['published'] < end:
+                    continue
+                publisher = next((s for s in publishers if domain_allowed(row['source_url'], s['domains'])), None)
+                if not publisher or not domain_allowed(row['url'], ['news.google.com', *publisher['domains']]):
+                    continue
+                sectors = relevant_sectors(row['title'], '', publisher, config)
+                if sector not in sectors:
+                    continue
+                articles.append(Article(digest(row['url']), publisher['id'], publisher['name'], publisher['region'],
+                                        publisher['kind'], row['title'], row['url'], row['published'].isoformat(), '', 'headline', sectors))
+            status['usable'] = len(articles)
+        except (ServiceError, ValueError, LookupError):
+            pass
+        return articles, status
+    found, statuses = {}, []
+    with ThreadPoolExecutor(max_workers=6) as workers:
+        for articles, status in workers.map(one, jobs):
+            for a in articles:
+                found.setdefault(a.url, a)
+            statuses.append(status)
+    return list(found.values()), statuses
 
 
 def _enrich_sequential(articles, source_list, config, http):
@@ -293,7 +357,7 @@ class Gemini:
                     ["generativelanguage.googleapis.com"],
                     {"systemInstruction": {"parts": [{"text": SYSTEM}]},
                      "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                     "generationConfig": {"maxOutputTokens": 6000, "responseMimeType": "application/json"}},
+                     "generationConfig": {"maxOutputTokens": self.config.get('max_output_tokens', 6000), "responseMimeType": "application/json"}},
                     {"x-goog-api-key": key}, timeout=100)
                 break
             except ServiceError as error:
@@ -358,6 +422,57 @@ class Gemini:
         accepted, _ = validate_issues(result, articles, sector, config)
         draft_ids = {identifier for item in issues for identifier in item['article_ids']}
         return [item for item in accepted if set(item['article_ids']) & draft_ids]
+
+    def group_request(self, articles, sectors, config, max_issues, drafts=None):
+        """One bounded call per group, for selection OR independent second-pass review."""
+        schema = {'reviewed_sectors': list(sectors), 'issues': [
+            {'sector': 'one allowed sector ID', 'title_ko': '한국어 제목', 'summary_ko': ['확인된 사실'],
+             'importance': 3, 'comparison': 'single|same_fact|related|conflict', 'evidence': [
+                 {'article_id': 'supplied ID', 'quote': 'EXACT source substring, 12-200 characters',
+                  'origin_group': 'original report or common press release identifier'}]}]}
+        task = ('Review EVERY supplied sector and return reviewed_sectors listing all of them, including sectors with no material issue. '
+                'Select at most max_issues in total and at most per_sector per sector. Zero is allowed; never fill quotas. '
+                'The scope of each sector is independent: memory, power and batteries DO NOT require an AI or data-center link. '
+                'Classify each event into its most specific sector, only once; company-name hits can concern an unrelated business. '
+                'Prioritize new demand/supply, prices, capacity, earnings/guidance, policy and measurable consumption trends. '
+                'Compare available outlets and official sources. Reprints are not independent sources. '
+                'Keep important overseas headline-only news with a faithful Korean title and state the body was unavailable. '
+                'Never infer body facts from a headline. Exclude awards/ceremonies/CSR and finance-consumer disputes.')
+        data = {'task': task, 'sectors': {s: {'name': config['sectors'][s]['name'], 'scope': config['sectors'][s]['scope']} for s in sectors},
+                'max_issues': max_issues, 'per_sector': config['max_issues_per_sector'], 'schema': schema}
+        if drafts is not None:
+            data['task'] += (' This is the SECOND-PASS AUDIT. Correct or reject drafts using supplied evidence ONLY. '
+                             'Compare newly supplied counterparts to the SAME event; retain a draft anchor article. '
+                             'Preserve sector IDs; do not create new events. Remove unsupported/mistranslated claims. '
+                             'An empty result is allowed if every draft fails scrutiny.')
+            data['drafts'] = [{'sector': i['sector'], 'title_ko': i['title'], 'summary_ko': i['summary'],
+                              'importance': i['importance'], 'comparison': i['comparison'], 'evidence': i['evidence']} for i in drafts]
+        articles = list({a.id: a for a in articles}.values())
+        # Long URLs never enter the prompt. Keep every chosen sector, shorten excerpts together.
+        for excerpt_limit in (1000, 750, 500, 300, 160, 0):
+            data['articles'] = []
+            for a in articles:
+                snippet = a.text[:excerpt_limit]
+                if drafts is not None:
+                    quotes = [e['quote'] for i in drafts for e in i['evidence'] if e['article_id'] == a.id]
+                    for quote in quotes:
+                        if quote not in snippet and quote in a.text:
+                            snippet += '\n' + quote
+                data['articles'].append({'id': a.id, 'source': a.source_name, 'region': a.region, 'kind': a.kind,
+                                         'title': a.title[:300], 'text': snippet, 'scope': a.evidence_scope,
+                                         'sectors': [s for s in a.sectors if s in sectors]})
+            prompt = json.dumps(data, ensure_ascii=False)
+            if len(prompt) <= config.get('max_prompt_chars', 62000):
+                break
+        else:
+            raise ServiceError('입력 예산 초과: 기사 수 또는 요약 길이를 줄여야 합니다')
+        result = self.ask(prompt)
+        if (not isinstance(result.get('issues'), list) or not isinstance(result.get('reviewed_sectors'), list)
+                or any(not isinstance(s, str) for s in result['reviewed_sectors'])
+                or set(result['reviewed_sectors']) != set(sectors)
+                or any(not isinstance(i, dict) or i.get('sector') not in sectors for i in result['issues'])):
+            raise ServiceError('분야별 AI 결과 형식 오류 또는 검토 누락')
+        return result
 
 
 class Telegram:

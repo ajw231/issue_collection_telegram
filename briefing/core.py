@@ -22,6 +22,11 @@ def window_for(now: datetime, mode="rolling_0700", cutoff_hour=7):
         end = now.replace(hour=cutoff_hour, minute=0, second=0, microsecond=0)
         if now < end:
             end -= timedelta(days=1)
+    elif mode == "half_day":
+        end = now.replace(hour=19 if now.hour >= 19 else 7, minute=0, second=0, microsecond=0)
+        if now < end:
+            end -= timedelta(hours=12)
+        return end - timedelta(hours=12), end
     else:
         raise ValueError("지원하지 않는 집계 방식")
     return end - timedelta(days=1), end
@@ -216,6 +221,15 @@ def consumer_in_scope(title, excerpt=""):
     return anchored(excerpt)
 
 
+def keyword_matches(word, text):
+    word = word.lower()
+    # ASCII boundaries keep AI out of retail, while matching AI반도체 and HBM4.
+    if word.isascii():
+        suffix = r"(?![a-z])" if word in {"hbm", "ddr", "lpddr"} else r"(?![a-z0-9])"
+        return re.search(r"(?<![a-z0-9])" + re.escape(word) + suffix, text.lower()) is not None
+    return word in text.lower()
+
+
 def relevant_sectors(title, excerpt, source, config):
     text = (title + " " + excerpt).lower()
     result = []
@@ -226,9 +240,11 @@ def relevant_sectors(title, excerpt, source, config):
             if consumer_in_scope(title, excerpt):
                 result.append(sector)
             continue
-        for word in config["sectors"][sector]["keywords"]:
-            pattern = r"\b" + re.escape(word.lower()) + r"\b" if word.isascii() and len(word) <= 4 else re.escape(word.lower())
-            if re.search(pattern, text):
+        details = config["sectors"][sector]
+        if details.get('group') == 'consumer' and re.search(FINANCE_TOPICS, title, re.I) and not consumer_in_scope(title):
+            continue
+        for word in [*details["keywords"], *details.get("companies", [])]:
+            if keyword_matches(word, text):
                 result.append(sector)
                 break
     return result
@@ -245,13 +261,13 @@ def origin_for(article):
     return "wire:yonhap" if article.source_id == "yonhap" else article.source_id
 
 
-def choose_candidates(articles, sector, limit):
+def choose_candidates(articles, sector, limit, primary_sources=None):
     # Round-robin by outlet and domestic/foreign region prevents one feed flooding context.
     pools = {}
     for article in sorted(articles, key=lambda a: a.published_at, reverse=True):
         if sector in article.sectors:
             pools.setdefault((article.region, article.source_id), []).append(article)
-    keys = sorted(pools)
+    keys = sorted(pools, key=lambda k: (bool(primary_sources) and k[1] not in primary_sources, k))
     domestic = [key for key in keys if key[0] == "국내"]
     foreign = [key for key in keys if key[0] != "국내"]
     order = []
@@ -292,6 +308,9 @@ def validate_issues(raw, articles, sector, config):
             lines = [clean(x) for x in issue.get("summary_ko", [])]
             if not 1 <= len(lines) <= 3 or any(not re.search(r"[가-힣]", line) or len(line) > 450 for line in lines):
                 raise ValueError("요약 형식 오류")
+            is_consumer = sector == "consumer" or config['sectors'][sector].get('group') == 'consumer'
+            if is_consumer and re.search(FINANCE_TOPICS, title, re.I) and not consumer_in_scope(title):
+                raise ValueError("금융소비자 이슈 제외")
             if sector == "consumer" and not consumer_in_scope(title, " ".join(lines)):
                 raise ValueError("소비재 범위 밖 이슈")
             if all(a.evidence_scope == "headline" for a in unique.values()):
@@ -352,7 +371,11 @@ def render_messages(report, config):
     if failed_core:
         messages.append("⚠️ 오늘 일부 기본 매체의 기사 수집을 완료하지 못했습니다: " + ", ".join(failed_core) + ". 아래 내용은 확보된 출처 기준입니다.")
     for sector, details in config["sectors"].items():
-        header = f"<b>{html.escape(details['name'])} | {html.escape(report['date'])}</b>\n집계 {html.escape(report['window_label'])}\n"
+        sector_issues = [x for x in report['issues'] if x['sector'] == sector]
+        if config.get('groups') and not sector_issues and sector not in report.get('sector_errors', {}):
+            continue
+        edition = (' · ' + report['edition']) if report.get('edition') else ''
+        header = f"<b>{html.escape(details['name'])} | {html.escape(report['date'] + edition)}</b>\n집계 {html.escape(report['window_label'])}\n"
         if report.get('supplemental'):
             header += "실패 분야 보충본\n"
         for warning in report.get('quality_warnings', {}).get(sector, []):
@@ -369,7 +392,7 @@ def render_messages(report, config):
                 reason = report['sector_errors'][sector]
                 brief = 'AI 서비스 일시 오류' if 'HTTP 503' in reason else '수집·요약 오류'
                 blocks = ["\n⚠️ " + brief + ": 오늘 이 분야의 처리를 완료하지 못했습니다. 뉴스가 없다는 뜻은 아닙니다.\n"
-                          + "복구 후 " + ('retry_ai' if sector == 'ai' else 'retry_consumer') + " 모드로 이 분야만 보충할 수 있습니다."]
+                          + "복구 후 " + ('retry_failed' if config.get('groups') else ('retry_ai' if sector == 'ai' else 'retry_consumer')) + " 모드로 실패 분야만 보충할 수 있습니다."]
             else:
                 blocks = ["\n확보한 기사 중 선정 기준을 충족한 신규 이슈가 없습니다."]
         current = header
@@ -382,4 +405,7 @@ def render_messages(report, config):
                     current = header + "(계속)\n"
                 current += line + "\n"
         messages.append(current)
+    if not report['issues'] and not report.get('sector_errors') and config.get('groups'):
+        messages.append(f"<b>{html.escape(report['date'])} {html.escape(report.get('edition', '산업 브리핑'))}</b>\n"
+                        + '집계 ' + html.escape(report['window_label']) + '\n확보한 기사 중 선정 기준을 충족한 신규 이슈가 없습니다.')
     return messages

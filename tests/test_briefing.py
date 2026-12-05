@@ -15,8 +15,8 @@ from briefing.__main__ import Journal, build, send_once
 from briefing.services import DeliveryUncertain, Gemini, Http, ServiceError, Telegram, collect
 
 ROOT = Path(__file__).resolve().parent.parent
-CONFIG = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
-SOURCES = json.loads((ROOT / "sources.json").read_text(encoding="utf-8"))
+CONFIG = json.loads((ROOT / "tests" / "fixtures" / "legacy_config.json").read_text(encoding="utf-8"))
+SOURCES = json.loads((ROOT / "tests" / "fixtures" / "legacy_sources.json").read_text(encoding="utf-8"))
 TEST_TEMP = ROOT / ".local-state"
 TEST_TEMP.mkdir(exist_ok=True)
 
