@@ -230,6 +230,14 @@ def keyword_matches(word, text):
     return word in text.lower()
 
 
+def travel_in_scope(title, excerpt=''):
+    text = (title + ' ' + excerpt).lower()
+    political = re.search(r'김정은|국빈|정상회담|대통령|president|state visit|summit', text)
+    flight = re.search(r'항공|여객기|전용기|노선|flight|airline|aircraft', text)
+    commercial = re.search(r'관광객|여객.?수요|운임|예약|항공권|탑승률|매출|취항|touris|passenger demand|ticket|booking|fare|commercial route', text)
+    return not (political and flight and not commercial)
+
+
 def relevant_sectors(title, excerpt, source, config):
     text = (title + " " + excerpt).lower()
     result = []
@@ -241,6 +249,8 @@ def relevant_sectors(title, excerpt, source, config):
                 result.append(sector)
             continue
         details = config["sectors"][sector]
+        if sector == 'travel' and not travel_in_scope(title, excerpt):
+            continue
         if details.get('group') == 'consumer' and re.search(FINANCE_TOPICS, title, re.I) and not consumer_in_scope(title):
             continue
         for word in [*details["keywords"], *details.get("companies", [])]:
@@ -281,12 +291,12 @@ def choose_candidates(articles, sector, limit, primary_sources=None):
     return selected
 
 
-def validate_issues(raw, articles, sector, config):
+def validate_issues(raw, articles, sector, config, diagnostics=None):
     if not isinstance(raw, dict) or not isinstance(raw.get('issues'), list):
         raise ValueError('AI 요약 결과의 issues 목록 형식 오류')
     lookup = {a.id: a for a in articles}
     accepted, rejected = [], 0
-    for issue in raw.get("issues", []):
+    for index, issue in enumerate(raw.get("issues", []), 1):
         try:
             title = clean(issue["title_ko"])
             if not title or len(title) > 200 or not re.search(r"[가-힣]", title):
@@ -295,6 +305,8 @@ def validate_issues(raw, articles, sector, config):
                 continue
             evidence = []
             for item in issue["evidence"]:
+                if item['article_id'] not in lookup:
+                    raise ValueError('입력 목록에 없는 기사 ID')
                 article = lookup[item["article_id"]]
                 if sector not in article.sectors:
                     raise ValueError("분야가 다른 기사")
@@ -313,6 +325,8 @@ def validate_issues(raw, articles, sector, config):
                 raise ValueError("금융소비자 이슈 제외")
             if sector == "consumer" and not consumer_in_scope(title, " ".join(lines)):
                 raise ValueError("소비재 범위 밖 이슈")
+            if sector == 'travel' and not travel_in_scope(title, ' '.join(lines)):
+                raise ValueError('여행업과 무관한 정치행사 이동')
             if all(a.evidence_scope == "headline" for a in unique.values()):
                 lines = ["기사 제목만 확보되어 본문 요약과 내용 대조는 생략했습니다."]
                 label = "제목만 확인"
@@ -340,8 +354,17 @@ def validate_issues(raw, articles, sector, config):
                              "article_ids": sorted(unique),
                              "sources": [{"id": a.source_id, "name": a.source_name, "region": a.region, "url": a.url, "published_at": a.published_at,
                                           "scope": a.evidence_scope} for a in unique.values()]})
-        except (KeyError, ValueError, TypeError, AttributeError):
+            if isinstance(issue.get('repair_ref'), str) and re.fullmatch(r'repair-\d+', issue['repair_ref']):
+                accepted[-1]['repair_ref'] = issue['repair_ref']
+        except (KeyError, ValueError, TypeError, AttributeError) as error:
             rejected += 1
+            if diagnostics is not None:
+                # Fixed reason labels only; never log arbitrary provider text or source content.
+                reasons = {'한국어 제목 필요', '분야가 다른 기사', '원문에 없는 근거', '근거 없음',
+                           '요약 형식 오류', '금융소비자 이슈 제외', '소비재 범위 밖 이슈', '입력 목록에 없는 기사 ID',
+                           '여행업과 무관한 정치행사 이동'}
+                reason = str(error) if str(error) in reasons else '요약 필드 누락 또는 형식 오류'
+                diagnostics.append({'sector': sector, 'issue_index': index, 'reason': reason})
     accepted.sort(key=lambda x: x["importance"], reverse=True)
     return accepted[:config["max_issues_per_sector"]], rejected
 
@@ -370,6 +393,9 @@ def render_messages(report, config):
     failed_core = [x["name"] for x in coverage if x["status"] == "failed" and not x.get("supplemental")]
     if failed_core:
         messages.append("⚠️ 오늘 일부 기본 매체의 기사 수집을 완료하지 못했습니다: " + ", ".join(failed_core) + ". 아래 내용은 확보된 출처 기준입니다.")
+    filtered = report.get('filtered_issues', [])
+    if filtered:
+        messages.append(f"검수 안내: 근거 부족·중복·범위 밖 등의 사유로 초안 {len(filtered)}건을 제외했습니다. 검증을 통과한 이슈만 제공합니다.")
     for sector, details in config["sectors"].items():
         sector_issues = [x for x in report['issues'] if x['sector'] == sector]
         if config.get('groups') and not sector_issues and sector not in report.get('sector_errors', {}):
@@ -387,6 +413,8 @@ def render_messages(report, config):
             for source in issue["sources"][:3]:
                 lines.append(f'<a href="{html.escape(source["url"], quote=True)}">{html.escape(source["name"])}</a>')
             blocks.append("\n".join(lines))
+        if blocks and sector in report.get('sector_errors', {}):
+            blocks.append('\n⚠️ 이 부문의 일부 초안은 검증을 완료하지 못해 제외했습니다. retry_failed로 보충할 수 있습니다.')
         if not blocks:
             if sector in report.get("sector_errors", {}):
                 reason = report['sector_errors'][sector]

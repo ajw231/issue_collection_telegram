@@ -3,6 +3,26 @@ from .core import choose_candidates, diversify_issues, validate_issues
 from .services import ServiceError, collect_corroboration, enrich
 
 
+def validate_stage(rows, articles, sector, config, report, stage):
+    diagnostics = []
+    accepted, rejected = validate_issues({'issues': rows}, articles, sector, config, diagnostics=diagnostics)
+    report.setdefault('validation_rejections', []).extend({**d, 'stage': stage} for d in diagnostics)
+    return accepted, rejected
+
+
+def repair_candidate(row, sector, articles, ref, problems):
+    available = {a.id for a in articles if sector in a.sectors}
+    evidence = row.get('evidence', [])
+    evidence = evidence if isinstance(evidence, list) else []
+    known = sorted({e['article_id'] for e in evidence if isinstance(e, dict)
+                    and isinstance(e.get('article_id'), str) and e['article_id'] in available})
+    summaries = row.get('summary_ko', [])
+    summaries = summaries if isinstance(summaries, list) else []
+    return {'ref': ref, 'sector': sector, 'title_ko': str(row.get('title_ko', ''))[:250],
+            'summary_ko': [s[:450] for s in summaries[:3] if isinstance(s, str)],
+            'known_article_ids': known, 'problems': problems}
+
+
 def source_available(sector, sources, coverage):
     core_ids = {s['id'] for s in sources if sector in s['sectors'] and not s.get('supplemental')}
     return any(row['id'] in core_ids and (row['status'] != 'failed' or
@@ -34,17 +54,37 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
         try:
             print(group_details['name'] + ' 부문별 선정·요약 중...', flush=True)
             raw = model.group_request(selected, sectors, config, maximum)
-            drafts = []
+            drafts, pending, unresolved_sectors = [], [], set()
             for sector in sectors:
                 rows = [i for i in raw['issues'] if i['sector'] == sector]
-                accepted, rejected = validate_issues({'issues': rows}, selected, sector, config)
-                report['rejected'] += rejected
-                if rows and not accepted and rejected:
-                    report['sector_errors'][sector] = '선정된 이슈의 근거 검증 실패'
-                drafts.extend(accepted)
+                for index, row in enumerate(rows, 1):
+                    before = len(report.get('validation_rejections', []))
+                    accepted, rejected = validate_stage([row], selected, sector, config, report, 'selection')
+                    report['rejected'] += rejected
+                    drafts.extend(accepted)
+                    if not rejected:
+                        continue
+                    problems = [d['reason'] for d in report['validation_rejections'][before:]]
+                    for d in report['validation_rejections'][before:]:
+                        d['issue_index'] = index
+                    if any(p in {'여행업과 무관한 정치행사 이동', '금융소비자 이슈 제외', '소비재 범위 밖 이슈'} for p in problems):
+                        report.setdefault('filtered_issues', []).append({'sector': sector, 'stage': 'selection', 'reason': 'out_of_scope'})
+                        continue
+                    if len(pending) >= maximum:
+                        unresolved_sectors.add(sector)
+                        report['sector_errors'][sector] = '탈락 초안 재검토 개수 상한 도달'
+                        continue
+                    ref = f'repair-{len(pending) + 1}'
+                    candidate = repair_candidate(row, sector, selected, ref, problems)
+                    pending.append(candidate)
+                    report.setdefault('rejected_candidates', []).append({
+                        'sector': sector, 'ref': ref, 'title_ko': candidate['title_ko'],
+                        'known_article_ids': candidate['known_article_ids'], 'problems': problems})
+                    for d in report['validation_rejections'][before:]:
+                        d['repair_ref'] = ref
             # Enforce the total cap even if a provider ignores it. No quota is filled.
             drafts = diversify_issues(drafts, maximum)
-            if not drafts:
+            if not drafts and not pending:
                 continue
             review = {a.url: a for a in selected}
             for sector in sectors:
@@ -56,24 +96,62 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                     review.setdefault(a.url, a)
                 report['crosschecks'][sector] = checks
             print(group_details['name'] + ' 출처 대조·2차 검수 중...', flush=True)
-            audited_raw = model.group_request(list(review.values()), sectors, config, maximum, drafts=drafts)
+            if pending:
+                print(f'1차 검증 탈락 초안 {len(pending)}건도 같은 검수 호출에서 재검토합니다.', flush=True)
+            audited_raw = model.group_request(list(review.values()), sectors, config, maximum, drafts=drafts, rejected_drafts=pending)
+            pending_lookup = {d['ref']: d for d in pending}
+            resolutions = {d['ref']: d for d in audited_raw.get('repair_resolutions', [])}
+            repaired_refs = set()
             audited = []
             for sector in sectors:
                 rows = [i for i in audited_raw['issues'] if i['sector'] == sector]
-                accepted, rejected = validate_issues({'issues': rows}, list(review.values()), sector, config)
+                accepted, rejected = validate_stage(rows, list(review.values()), sector, config, report, 'audit')
                 report['rejected'] += rejected
                 anchors = {a for i in drafts if i['sector'] == sector for a in i['article_ids']}
-                anchored = [i for i in accepted if set(i['article_ids']) & anchors]
+                anchored = []
+                for index, item in enumerate(accepted, 1):
+                    ref = item.get('repair_ref')
+                    if ref:
+                        candidate = pending_lookup.get(ref)
+                        matches = bool(candidate and candidate['sector'] == sector and
+                                       resolutions.get(ref, {}).get('action') == 'corrected' and
+                                       (not candidate['known_article_ids'] or set(item['article_ids']) & set(candidate['known_article_ids'])))
+                        if matches:
+                            repaired_refs.add(ref)
+                    else:
+                        matches = bool(set(item['article_ids']) & anchors)
+                    if matches:
+                        anchored.append(item)
+                    else:
+                        report.setdefault('validation_rejections', []).append({
+                            'sector': sector, 'stage': 'audit', 'issue_index': index,
+                            'reason': '1차 선정 이슈와 연결되는 기사 ID 없음'})
                 report['rejected'] += len(accepted) - len(anchored)
                 if rows and not anchored:
                     report['sector_errors'][sector] = '검수 결과의 근거 또는 기존 이슈 연결 확인 실패'
+                    unresolved_sectors.add(sector)
                 audited.extend(anchored)
+            for candidate in pending:
+                ref, sector = candidate['ref'], candidate['sector']
+                resolution = resolutions.get(ref, {})
+                if resolution.get('action') == 'discarded':
+                    report.setdefault('filtered_issues', []).append({'sector': sector, 'stage': 'audit',
+                        'repair_ref': ref, 'reason': resolution['reason']})
+                    outcome = 'discarded'
+                elif ref in repaired_refs:
+                    outcome = 'corrected'
+                else:
+                    unresolved_sectors.add(sector)
+                    report['sector_errors'][sector] = '탈락 초안 재검토 후에도 근거 검증 실패'
+                    outcome = 'still_invalid'
+                report.setdefault('repair_results', []).append({'sector': sector, 'ref': ref, 'outcome': outcome})
             for issue in diversify_issues(audited, maximum):
                 if set(issue['article_ids']) & used_ids:
                     continue
                 used_ids.update(issue['article_ids'])
                 report['issues'].append(issue)
-                report['sector_errors'].pop(issue['sector'], None)
+                if issue['sector'] not in unresolved_sectors:
+                    report['sector_errors'].pop(issue['sector'], None)
         except (ServiceError, ValueError) as error:
             for sector in sectors:
                 report['sector_errors'][sector] = str(error)

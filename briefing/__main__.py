@@ -212,7 +212,7 @@ def main(argv=None):
     parser.add_argument("mode", choices=["pair", "check", "sources", "preview", "send", "scheduled", "retry_failed", "retry_ai", "retry_consumer"])
     parser.add_argument("--state", default=".state/sent.json")
     args = parser.parse_args(argv)
-    print("실행 버전: telegram-industry-v5", flush=True)
+    print("실행 버전: telegram-industry-v5.1", flush=True)
     config = read_json(ROOT / "config.json")
     sources = read_json(ROOT / "sources.json")
     repair_sector = {'retry_ai': 'ai', 'retry_consumer': 'consumer'}.get(args.mode)
@@ -294,8 +294,25 @@ def main(argv=None):
     print(f"후보 {report['candidate_count']}건, 선정 {len(report['issues'])}건, "
           f"AI 작업 {report['model_calls']}회, HTTP 요청 {report['model_attempts']}회 "
           f"(재시도 {report['model_retries']}회 포함)", flush=True)
+    if report.get('repair_results'):
+        outcomes = report['repair_results']
+        print(f"탈락 초안 재검토: 수정 {sum(x['outcome'] == 'corrected' for x in outcomes)}건, "
+              f"제외 {sum(x['outcome'] == 'discarded' for x in outcomes)}건, "
+              f"미해결 {sum(x['outcome'] == 'still_invalid' for x in outcomes)}건", flush=True)
+    if report['sector_errors']:
+        print('부문별 처리 실패 — output/report.json에도 기록했습니다.', flush=True)
+        for sector, reason in report['sector_errors'].items():
+            name = config['sectors'].get(sector, {}).get('name', sector)
+            print(f'  {name} ({sector}): {reason}', flush=True)
+            details = sorted({d['stage'] + ': ' + d['reason'] for d in report.get('validation_rejections', [])
+                              if d['sector'] == sector})
+            for detail in details:
+                print('    검증 탈락: ' + detail, flush=True)
     if args.mode == "preview":
-        print("미리보기 완료. 텔레그램으로 전송하지 않았습니다.")
+        if report['sector_errors']:
+            print('미리보기 파일 생성 완료. 위 부문 처리 실패로 종료 코드 1을 반환합니다. 텔레그램 전송 없음.', flush=True)
+        else:
+            print("미리보기 완료. 텔레그램으로 전송하지 않았습니다.")
         return 1 if report["sector_errors"] else 0
     if len(report["sector_errors"]) == len(config["sectors"]):
         raise ServiceError("요청한 모든 분야의 요약에 실패해 브리핑 전송을 중단했습니다. output/report.json 확인")

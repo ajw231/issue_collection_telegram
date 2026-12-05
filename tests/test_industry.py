@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from briefing.core import Article, KST, choose_candidates, relevant_sectors, render_messages, window_for
+from briefing.core import Article, KST, choose_candidates, relevant_sectors, render_messages, validate_issues, window_for
 from briefing.__main__ import Journal, build, main, send_once
 from briefing.services import Gemini, Http, ServiceError, collect, discover_sectors
 
@@ -44,6 +44,104 @@ def provider(data):
 
 
 class IndustryTests(unittest.TestCase):
+    def repair_run(self, action='corrected', invalid_audit=False, missing_resolution=False, unknown_initial_id=False):
+        a = article('beauty')
+        initial = response(['beauty'], [a])
+        initial['issues'][0]['evidence'][0]['quote'] = 'This inaccurate quote does not occur anywhere in the supplied source.'
+        if unknown_initial_id:
+            initial['issues'][0]['evidence'][0]['article_id'] = 'nonexistent-source'
+        final = response(['beauty'], [a])
+        final['issues'][0]['repair_ref'] = 'repair-1'
+        if invalid_audit:
+            final['issues'][0]['evidence'][0]['quote'] = initial['issues'][0]['evidence'][0]['quote']
+        if action == 'discarded':
+            final['issues'] = []
+        final['repair_resolutions'] = [{'ref': 'repair-1', 'action': action,
+                                        'reason': 'unsupported' if action == 'discarded' else 'corrected'}]
+        if missing_resolution:
+            final.pop('repair_resolutions')
+        config = {**CONFIG, 'sectors': {'beauty': CONFIG['sectors']['beauty']}}
+        coverage = [{'id': 'reuters', 'name': 'Reuters', 'status': 'ok'}]
+        with tempfile.TemporaryDirectory(dir=TEMP) as folder, patch('briefing.__main__.collect', return_value=([a], coverage)), \
+                patch('briefing.__main__.enrich', side_effect=lambda rows, *args: rows), \
+                patch('briefing.pipeline.collect_corroboration', return_value=([], [])), \
+                patch('briefing.services.time.sleep'), patch('sys.stdout', new_callable=io.StringIO), \
+                patch.dict(os.environ, {'GEMINI_API_KEY': 'test-key'}):
+            http = Http()
+            with patch.object(http, 'json', side_effect=[provider(initial), provider(final)]) as request:
+                report = build(config, SOURCES, MORNING, http, Journal(Path(folder) / 'state.json'))
+                self.assertEqual(request.call_count, 2)
+                audit_prompt = json.loads(request.call_args_list[1].args[2]['contents'][0]['parts'][0]['text'])
+        return report, audit_prompt, config
+
+    def test_beauty_validation_failure_is_repaired_in_existing_audit_call(self):
+        report, prompt, _ = self.repair_run()
+        self.assertEqual(report['sector_errors'], {})
+        self.assertEqual(len(report['issues']), 1)
+        self.assertEqual((report['model_calls'], report['model_attempts']), (2, 2))
+        self.assertEqual(report['repair_results'][0]['outcome'], 'corrected')
+        self.assertEqual(prompt['rejected_drafts'][0]['problems'], ['원문에 없는 근거'])
+        self.assertEqual(prompt['drafts'], [])
+
+    def test_explicitly_discarded_unsupported_draft_is_a_visible_filter_not_service_error(self):
+        report, _, config = self.repair_run(action='discarded')
+        self.assertEqual(report['sector_errors'], {})
+        self.assertEqual(report['issues'], [])
+        self.assertEqual(report['filtered_issues'][0]['reason'], 'unsupported')
+        self.assertIn('초안 1건을 제외', '\n'.join(render_messages(report, config)))
+
+    def test_repaired_draft_still_requires_exact_quote_validation(self):
+        report, _, _ = self.repair_run(invalid_audit=True)
+        self.assertEqual(set(report['sector_errors']), {'beauty'})
+        self.assertEqual(report['issues'], [])
+        self.assertEqual(report['repair_results'][0]['outcome'], 'still_invalid')
+        self.assertEqual([x['stage'] for x in report['validation_rejections']], ['selection', 'audit'])
+
+    def test_omitted_repair_decision_remains_an_error(self):
+        report, _, _ = self.repair_run(missing_resolution=True)
+        self.assertEqual(report['issues'], [])
+        self.assertIn('탈락 초안 재검토 결과 누락', report['sector_errors']['beauty'])
+
+    def test_unknown_initial_article_id_can_be_replaced_only_with_a_verified_input_id(self):
+        report, prompt, _ = self.repair_run(unknown_initial_id=True)
+        self.assertEqual(report['sector_errors'], {})
+        self.assertEqual(prompt['rejected_drafts'][0]['known_article_ids'], [])
+        self.assertEqual(report['issues'][0]['article_ids'], ['beauty'])
+
+    def test_diplomatic_special_flight_is_not_travel_but_commercial_travel_policy_remains(self):
+        source = {'sectors': ['travel']}
+        title = '고려항공, 김정은 방중 기간 평양-톈진 간 비정기 노선 운항'
+        self.assertEqual(relevant_sectors(title, '', source, CONFIG), [])
+        a = article('travel')
+        raw = response(['travel'], [a])
+        raw['issues'][0].update(title_ko=title, summary_ko=['김정은 방문 기간 고려항공 여객기가 왕복 운항했다.'])
+        diagnostics = []
+        self.assertEqual(validate_issues(raw, [a], 'travel', CONFIG, diagnostics=diagnostics), ([], 1))
+        self.assertEqual(diagnostics[0]['reason'], '여행업과 무관한 정치행사 이동')
+        for commercial in ['대통령, 관광객 비자 면제 확대 발표…항공 여객 수요 증가 예상',
+                           'President announces tourism policy that cuts ticket taxes for airlines']:
+            self.assertEqual(relevant_sectors(commercial, '', source, CONFIG), ['travel'])
+
+    def test_validation_records_exact_failure_categories_without_source_text(self):
+        a = article('memory')
+        for mistake, expected in [('quote', '원문에 없는 근거'), ('sector', '분야가 다른 기사'),
+                                  ('id', '입력 목록에 없는 기사 ID'), ('format', '요약 필드 누락 또는 형식 오류')]:
+            raw = response(['memory'], [a])
+            sector = 'memory'
+            if mistake == 'quote':
+                raw['issues'][0]['evidence'][0]['quote'] = 'UNTRUSTED invented quote that must not appear in diagnostic logs'
+            elif mistake == 'sector':
+                sector = 'power'
+            elif mistake == 'id':
+                raw['issues'][0]['evidence'][0]['article_id'] = 'UNTRUSTED missing ID'
+            else:
+                raw['issues'][0]['importance'] = 'UNTRUSTED malformed value'
+            diagnostics = []
+            accepted, rejected = validate_issues(raw, [a], sector, CONFIG, diagnostics=diagnostics)
+            self.assertEqual((accepted, rejected), ([], 1))
+            self.assertEqual(diagnostics, [{'sector': sector, 'issue_index': 1, 'reason': expected}])
+            self.assertNotIn('UNTRUSTED', json.dumps(diagnostics))
+
     def test_twelve_hour_edges_and_midnight(self):
         for now, expected in [(MORNING, MORNING), (MORNING + timedelta(hours=12), MORNING + timedelta(hours=12)),
                               (MORNING - timedelta(seconds=1), MORNING - timedelta(hours=12)),
@@ -289,6 +387,25 @@ class HalfDayDeliveryTests(unittest.TestCase):
                 telegram.assert_not_called()
             self.assertTrue((root / 'output/report.json').is_file())
             self.assertFalse((root / '.state/sent.json').exists())
+
+    def test_failed_preview_explains_sector_and_validation_reason_before_exit(self):
+        with tempfile.TemporaryDirectory(dir=TEMP) as folder:
+            root = Path(folder)
+            self.inputs(root)
+            report = self.report({'memory': '선정된 이슈의 근거 검증 실패'})
+            report['validation_rejections'] = [{'sector': 'memory', 'stage': 'selection', 'issue_index': 1,
+                                               'reason': '원문에 없는 근거'}]
+            with patch('briefing.__main__.ROOT', root), patch('briefing.__main__.Telegram') as telegram, \
+                    patch('sys.stdout', new_callable=io.StringIO) as log, patch.dict(os.environ, {}, clear=True), \
+                    patch('briefing.__main__.build', return_value=report):
+                self.assertEqual(main(['preview']), 1)
+                self.assertIn('메모리 (memory): 선정된 이슈의 근거 검증 실패', log.getvalue())
+                self.assertIn('selection: 원문에 없는 근거', log.getvalue())
+                self.assertIn('종료 코드 1', log.getvalue())
+                telegram.assert_not_called()
+            saved = json.loads((root / 'output/report.json').read_text(encoding='utf-8'))
+            self.assertEqual(saved['status'], 'partial')
+            self.assertEqual(saved['validation_rejections'], report['validation_rejections'])
 
 
 if __name__ == '__main__':

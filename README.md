@@ -1,21 +1,31 @@
-# 산업별 12시간 텔레그램 브리핑 · v5
+# 산업별 12시간 텔레그램 브리핑 · v5.1
 
 국내외 산업 이슈를 한국어 제목·사실 요약·출처 링크로 전송합니다. 개인 투자 분석이나 수혜주 추천은 포함하지 않습니다. 메모리·전력기기·이차전지 등은 AI 관련성 없이 독립적으로 수집합니다.
 
 ## 이번 변경
+
+v5.1은 1차 검증에서 탈락한 초안도 기존 2차 검수 호출에서 다시 확인합니다. 원문 근거로 수정하거나 사유를 명시해 제외하며, 수정된 초안은 동일한 검증을 다시 통과해야 합니다. 재검토 결과 누락·수정 후 근거 불일치·API 실패는 오류로 남습니다. 별도 AI 호출을 추가하지 않습니다.
+
+- 실패 부문과 구체적인 검증 사유를 Actions 로그에 표시합니다.
+- `validation_rejections`: 1차·2차 검증에서 탈락한 항목과 사유.
+- `rejected_candidates`: 재검토 대상 제목·분류·알려진 기사 ID. 이 목록의 초안은 검증된 뉴스가 아닙니다.
+- `repair_results`: 수정 성공 / 명시적 제외 / 미해결 결과.
+- `filtered_issues`: 범위 밖·중복·근거 부족 등의 사유로 제외한 초안. Telegram에도 제외 건수를 알립니다.
+- 정치인·정상외교 행사에 따른 특별 항공편은 상업적 관광·항공 수요 변화가 확인되지 않으면 여행·레저 이슈에서 제외합니다.
+
 
 - 매일 한국시간 07:00·19:00 수집 시작, 요약·검수 완료 후 전송.
 - 오전판: 전날 19:00 이상 ~ 당일 07:00 미만. 저녁판: 당일 07:00 이상 ~ 19:00 미만.
 - 산업·테크 6개, 소비재 4개 부문. 기사 없는 부문은 생략하며, 전체가 비었으면 안내 1개를 전송합니다. 실패 부문은 뉴스 없음과 구분합니다.
 - RSS 목록에 후보가 있어도 부문별 국내·해외 검색을 추가합니다. 회사명·제품명·산업어로 수집하고 실제 사업 관련성은 요약·검수에서 확인합니다.
 - 발송 이력을 오전·저녁으로 분리합니다. 실패 부문은 `retry_failed`로 보충합니다.
-- 실행 로그 시작: **`실행 버전: telegram-industry-v5`**.
+- 실행 로그 시작: **`실행 버전: telegram-industry-v5.1`**.
 
 ## 적용 순서
 
 대상: https://github.com/ajw231/issue_collection_telegram
 
-1. `telegram_industry_v5.zip`을 풀고 **내용물 전체**를 저장소 최상위에 교체합니다. ZIP 자체를 올리지 않습니다. `briefing/`, `tests/fixtures/`, `.github/workflows/`, `config.json`, `sources.json` 등이 포함돼야 합니다. 기존 `.state/sent.json`은 삭제하지 않습니다.
+1. `telegram_industry_v5_1.zip`을 풀고 **내용물 전체**를 저장소 최상위에 교체합니다. ZIP 자체를 올리지 않습니다. `briefing/`, `tests/fixtures/`, `.github/workflows/`, `config.json`, `sources.json` 등이 포함돼야 합니다. 기존 `.state/sent.json`은 삭제하지 않습니다.
 2. 등록한 Secrets `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `GEMINI_API_KEY`는 그대로 사용합니다. Repository Variable `GEMINI_MODEL`도 기존의 사용 가능한 모델 설정을 유지합니다.
 3. `Actions → Industry Briefing → Run workflow → preview`를 새로 실행합니다. 로그에 v5가 있는지 확인하고 실행 하단 Artifacts의 `telegram-preview.html`, `report.json`을 봅니다.
 4. 같은 화면에서 `send`를 새로 실행해 수신합니다. `preview`는 메시지를 보내지 않습니다.

@@ -423,7 +423,7 @@ class Gemini:
         draft_ids = {identifier for item in issues for identifier in item['article_ids']}
         return [item for item in accepted if set(item['article_ids']) & draft_ids]
 
-    def group_request(self, articles, sectors, config, max_issues, drafts=None):
+    def group_request(self, articles, sectors, config, max_issues, drafts=None, rejected_drafts=None):
         """One bounded call per group, for selection OR independent second-pass review."""
         schema = {'reviewed_sectors': list(sectors), 'issues': [
             {'sector': 'one allowed sector ID', 'title_ko': '한국어 제목', 'summary_ko': ['확인된 사실'],
@@ -437,7 +437,8 @@ class Gemini:
                 'Prioritize new demand/supply, prices, capacity, earnings/guidance, policy and measurable consumption trends. '
                 'Compare available outlets and official sources. Reprints are not independent sources. '
                 'Keep important overseas headline-only news with a faithful Korean title and state the body was unavailable. '
-                'Never infer body facts from a headline. Exclude awards/ceremonies/CSR and finance-consumer disputes.')
+                'Never infer body facts from a headline. Exclude awards/ceremonies/CSR and finance-consumer disputes. '
+                'Travel/leisure concerns commercial demand, supply, tourism, bookings and earnings; exclude leader/diplomatic travel or special flights without a concrete commercial industry change.')
         data = {'task': task, 'sectors': {s: {'name': config['sectors'][s]['name'], 'scope': config['sectors'][s]['scope']} for s in sectors},
                 'max_issues': max_issues, 'per_sector': config['max_issues_per_sector'], 'schema': schema}
         if drafts is not None:
@@ -447,6 +448,21 @@ class Gemini:
                              'An empty result is allowed if every draft fails scrutiny.')
             data['drafts'] = [{'sector': i['sector'], 'title_ko': i['title'], 'summary_ko': i['summary'],
                               'importance': i['importance'], 'comparison': i['comparison'], 'evidence': i['evidence']} for i in drafts]
+        if rejected_drafts:
+            data['rejected_drafts'] = rejected_drafts
+            schema['issues'][0]['repair_ref'] = 'For a corrected rejected draft ONLY, copy its repair-N ref; otherwise omit'
+            schema['repair_resolutions'] = [{'ref': 'repair-N', 'action': 'corrected|discarded',
+                                             'reason': 'corrected|out_of_scope|not_material|duplicate|unsupported|cannot_match_source'}]
+            data['task'] += (
+                ' Rejected drafts are UNVERIFIED model output, not evidence. They failed the listed checks. '
+                'Revisit EACH rejected draft using ONLY the supplied articles. If repairable, correct its title/summary/sector evidence '
+                'and use an EXACT supplied article ID and literal quote. Copy its ref into repair_ref on the corrected issue. '
+                'Keep its sector and, when known_article_ids is nonempty, cite at least one of those anchor articles. '
+                'If it cannot be verified, is immaterial, out of scope or duplicates another event, discard it explicitly. '
+                'Return exactly one repair_resolutions entry for EVERY rejected draft; never silently omit one. '
+                'Corrected means exactly one associated issue with matching sector; discarded means no associated issue. '
+                'Use reason=corrected only with action=corrected; for discarded select one of the other reason codes. '
+                'No invented article IDs, quotes, facts or unrelated replacement events. The final validator runs again.')
         articles = list({a.id: a for a in articles}.values())
         # Long URLs never enter the prompt. Keep every chosen sector, shorten excerpts together.
         for excerpt_limit in (1000, 750, 500, 300, 160, 0):
@@ -472,6 +488,27 @@ class Gemini:
                 or set(result['reviewed_sectors']) != set(sectors)
                 or any(not isinstance(i, dict) or i.get('sector') not in sectors for i in result['issues'])):
             raise ServiceError('분야별 AI 결과 형식 오류 또는 검토 누락')
+        if rejected_drafts:
+            expected = {d['ref']: d for d in rejected_drafts}
+            resolutions = result.get('repair_resolutions')
+            if not isinstance(resolutions, list) or len(resolutions) != len(expected):
+                raise ServiceError('탈락 초안 재검토 결과 누락')
+            seen = set()
+            for row in resolutions:
+                if not isinstance(row, dict) or not isinstance(row.get('ref'), str) or row['ref'] not in expected or row['ref'] in seen:
+                    raise ServiceError('탈락 초안 재검토 식별자 오류')
+                seen.add(row['ref'])
+                linked = [i for i in result['issues'] if i.get('repair_ref') == row['ref']]
+                if row.get('action') == 'corrected':
+                    if row.get('reason') != 'corrected' or len(linked) != 1 or linked[0]['sector'] != expected[row['ref']]['sector']:
+                        raise ServiceError('탈락 초안 수정 결과 연결 오류')
+                elif row.get('action') == 'discarded':
+                    if linked or row.get('reason') not in {'out_of_scope', 'not_material', 'duplicate', 'unsupported', 'cannot_match_source'}:
+                        raise ServiceError('탈락 초안 제외 결과 형식 오류')
+                else:
+                    raise ServiceError('탈락 초안 재검토 판정 오류')
+            if any(i.get('repair_ref') and i['repair_ref'] not in expected for i in result['issues']):
+                raise ServiceError('등록되지 않은 초안 수정 식별자')
         return result
 
 
