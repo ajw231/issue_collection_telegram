@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "deliveries": {
+    "2026-12-05:rolling_0700": {
+      "status": "in_progress",
+      "hashes": [
+        "8fdc9451c67a783d45a16856",
+        "a1e9d8ff75d9c82a9ef92f13"
+      ],
+      "parts": [
+        "ready",
+        "ready"
+      ]
+    }
+  },
+  "articles": {}
+}
