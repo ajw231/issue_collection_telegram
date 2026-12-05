@@ -4,7 +4,7 @@
   "cutoff_hour": 7,
   "delivery_hour": 7,
   "delivery_minute": 30,
-  "model": "gemini-2.5-flash-lite",
+  "model": "gemini-3.5-flash-lite",
   "max_candidates_per_sector": 36,
   "max_issues_per_sector": 8,
   "min_importance": 3,

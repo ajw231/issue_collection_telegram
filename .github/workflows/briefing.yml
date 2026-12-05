@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'pair=대화방 번호, check=연결, sources=정보원, preview=미리보기, send=지금 발송'
+        description: 'pair=대화방 번호, check=연결, preview=미리보기, send=발송, retry_ai/consumer=실패 분야 보충'
         required: true
         default: check
         type: choice
-        options: [pair, check, sources, preview, send]
+        options: [pair, check, sources, preview, send, retry_ai, retry_consumer]
       pair_code:
         description: 'pair 모드만: 봇에 보낸 /setup 뒤의 영문·숫자 12자 이상 코드'
         required: false

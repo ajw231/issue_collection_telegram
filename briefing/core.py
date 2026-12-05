@@ -95,6 +95,8 @@ def feed_entries(raw):
             tag = child.tag.split("}")[-1]
             if tag == "link" and child.attrib.get("rel", "alternate") == "alternate":
                 values["link"] = child.attrib.get("href") or child.text or ""
+            elif tag == "source":
+                values["source_url"] = child.attrib.get("url", "")
             elif tag in ("title", "pubDate", "published", "updated", "description", "summary", "encoded", "content"):
                 values[tag] = "".join(child.itertext())
         date = parse_date(values.get("pubDate") or values.get("published") or values.get("updated"))
@@ -106,7 +108,8 @@ def feed_entries(raw):
         except ValueError:
             continue
         excerpt = clean(values.get("encoded") or values.get("description") or values.get("summary") or values.get("content"))
-        rows.append({"title": title, "url": url, "published": date, "excerpt": excerpt})
+        rows.append({"title": title, "url": url, "published": date, "excerpt": excerpt,
+                     "source_url": values.get("source_url", "")})
     return rows
 
 
@@ -189,10 +192,40 @@ def article_text(raw_html):
     return description, "preview"
 
 
+CONSUMER_ANCHORS = (
+    "화장품", "뷰티", "스킨케어", "식품", "음식료", "식음료", "음료", "외식", "라면", "제과", "커피", "주류",
+    "여행", "관광", "호텔", "항공", "리조트", "레저", "패션", "의류", "면세", "백화점", "편의점", "마트",
+    "소매", "유통", "이커머스", "전자상거래", "생활용품", "가구", "가전", "반려동물", "팝업스토어", "매장",
+    "소비지출", "소비 지출", "아모레", "에이피알", "삼양식품", "오뚜기", "쿠팡", "테일러메이드", "f&f",
+    "beauty", "cosmetic", "skincare", "food", "beverage", "restaurant", "grocery", "supermarket", "coffee",
+    "travel", "tourism", "hotel", "airline", "retail", "apparel", "fashion", "luxury", "shopping", "ecommerce",
+    "e-commerce", "consumer spending", "nike", "adidas", "lululemon", "sephora", "l'oreal", "unilever", "nestle",
+)
+FINANCE_TOPICS = r"보험|연금|생보사|금융소비자|은행|대출|annuit|insur|pension|banking|mortgage"
+
+
+def consumer_in_scope(title, excerpt=""):
+    def anchored(text):
+        text = text.lower()
+        return any(re.search((r"\b" + re.escape(word) + r"\b") if word.isascii() else re.escape(word), text)
+                   for word in CONSUMER_ANCHORS)
+    if anchored(title):
+        return True
+    if re.search(FINANCE_TOPICS, title, re.I):
+        return False
+    return anchored(excerpt)
+
+
 def relevant_sectors(title, excerpt, source, config):
     text = (title + " " + excerpt).lower()
     result = []
     for sector in source["sectors"]:
+        if sector not in config["sectors"]:
+            continue
+        if sector == "consumer":
+            if consumer_in_scope(title, excerpt):
+                result.append(sector)
+            continue
         for word in config["sectors"][sector]["keywords"]:
             pattern = r"\b" + re.escape(word.lower()) + r"\b" if word.isascii() and len(word) <= 4 else re.escape(word.lower())
             if re.search(pattern, text):
@@ -233,6 +266,8 @@ def choose_candidates(articles, sector, limit):
 
 
 def validate_issues(raw, articles, sector, config):
+    if not isinstance(raw, dict) or not isinstance(raw.get('issues'), list):
+        raise ValueError('AI 요약 결과의 issues 목록 형식 오류')
     lookup = {a.id: a for a in articles}
     accepted, rejected = [], 0
     for issue in raw.get("issues", []):
@@ -245,6 +280,8 @@ def validate_issues(raw, articles, sector, config):
             evidence = []
             for item in issue["evidence"]:
                 article = lookup[item["article_id"]]
+                if sector not in article.sectors:
+                    raise ValueError("분야가 다른 기사")
                 quote = clean(item["quote"])
                 if len(quote) < 12 or quote not in clean(article.title + " " + article.text):
                     raise ValueError("원문에 없는 근거")
@@ -255,6 +292,8 @@ def validate_issues(raw, articles, sector, config):
             lines = [clean(x) for x in issue.get("summary_ko", [])]
             if not 1 <= len(lines) <= 3 or any(not re.search(r"[가-힣]", line) or len(line) > 450 for line in lines):
                 raise ValueError("요약 형식 오류")
+            if sector == "consumer" and not consumer_in_scope(title, " ".join(lines)):
+                raise ValueError("소비재 범위 밖 이슈")
             if all(a.evidence_scope == "headline" for a in unique.values()):
                 lines = ["기사 제목만 확보되어 본문 요약과 내용 대조는 생략했습니다."]
                 label = "제목만 확인"
@@ -277,13 +316,33 @@ def validate_issues(raw, articles, sector, config):
                     label = "단일 출처"
             accepted.append({"sector": sector, "title": title, "summary": lines, "label": label,
                              "importance": int(issue["importance"]),
+                             "evidence": [{"article_id": a.id, "quote": q, "origin_group": group} for a, q, group in evidence],
+                             "comparison": issue.get("comparison", "single"),
                              "article_ids": sorted(unique),
-                             "sources": [{"name": a.source_name, "url": a.url, "published_at": a.published_at,
+                             "sources": [{"id": a.source_id, "name": a.source_name, "region": a.region, "url": a.url, "published_at": a.published_at,
                                           "scope": a.evidence_scope} for a in unique.values()]})
         except (KeyError, ValueError, TypeError, AttributeError):
             rejected += 1
     accepted.sort(key=lambda x: x["importance"], reverse=True)
     return accepted[:config["max_issues_per_sector"]], rejected
+
+
+def diversify_issues(issues, limit):
+    """Prefer another qualified outlet/region at equal importance; never invent coverage."""
+    pending = list(issues)
+    selected, used_sources, used_regions = [], set(), set()
+    while pending and len(selected) < limit:
+        def priority(item):
+            names = {source['name'] for source in item['sources']}
+            regions = {source.get('region', '') for source in item['sources']}
+            checked = item['label'] in ('복수 출처 대조·자동', '공식 원문 대조·자동')
+            return (item['importance'], checked, bool(regions - used_regions), bool(names - used_sources))
+        item = max(pending, key=priority)
+        pending.remove(item)
+        selected.append(item)
+        used_sources.update(source['name'] for source in item['sources'])
+        used_regions.update(source.get('region', '') for source in item['sources'])
+    return selected
 
 
 def render_messages(report, config):
@@ -294,6 +353,10 @@ def render_messages(report, config):
         messages.append("⚠️ 오늘 일부 기본 매체의 기사 수집을 완료하지 못했습니다: " + ", ".join(failed_core) + ". 아래 내용은 확보된 출처 기준입니다.")
     for sector, details in config["sectors"].items():
         header = f"<b>{html.escape(details['name'])} | {html.escape(report['date'])}</b>\n집계 {html.escape(report['window_label'])}\n"
+        if report.get('supplemental'):
+            header += "실패 분야 보충본\n"
+        for warning in report.get('quality_warnings', {}).get(sector, []):
+            header += "⚠️ " + html.escape(warning) + "\n"
         blocks = []
         for i, issue in enumerate([x for x in report["issues"] if x["sector"] == sector], 1):
             lines = [f"\n<b>{i}. {html.escape(issue['title'])}</b>", f"[{html.escape(issue['label'])}]"]
@@ -303,7 +366,10 @@ def render_messages(report, config):
             blocks.append("\n".join(lines))
         if not blocks:
             if sector in report.get("sector_errors", {}):
-                blocks = ["\n오늘 이 분야의 수집·요약 처리를 완료하지 못했습니다. 뉴스가 없다는 뜻은 아닙니다."]
+                reason = report['sector_errors'][sector]
+                brief = 'AI 서비스 일시 오류' if 'HTTP 503' in reason else '수집·요약 오류'
+                blocks = ["\n⚠️ " + brief + ": 오늘 이 분야의 처리를 완료하지 못했습니다. 뉴스가 없다는 뜻은 아닙니다.\n"
+                          + "복구 후 " + ('retry_ai' if sector == 'ai' else 'retry_consumer') + " 모드로 이 분야만 보충할 수 있습니다."]
             else:
                 blocks = ["\n확보한 기사 중 선정 기준을 충족한 신규 이슈가 없습니다."]
         current = header

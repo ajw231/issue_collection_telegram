@@ -1,5 +1,6 @@
 import copy
 from datetime import datetime
+import io
 import json
 import os
 from pathlib import Path
@@ -166,9 +167,12 @@ class DeliveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=TEST_TEMP) as temp, \
                 patch('briefing.__main__.collect', return_value=(rows, statuses)), \
                 patch('briefing.__main__.enrich', return_value=rows), \
-                patch.object(Gemini, 'summarize', side_effect=ServiceError('HTTP 429')):
+                patch.object(Gemini, 'summarize', side_effect=ServiceError('HTTP 429')), \
+                patch('sys.stdout', new_callable=io.StringIO) as log:
             report = build(CONFIG, SOURCES, datetime(2026, 12, 5, 7, 10, tzinfo=KST), Http(), Journal(Path(temp) / 'state.json'))
             self.assertIn('ai', report['sector_errors'])
+            self.assertIn('AI 산업 요약·검수 실패: HTTP 429', log.getvalue())
+            self.assertIn('Gemini 모델:', log.getvalue())
             self.assertIn('뉴스가 없다는 뜻은 아닙니다', render_messages(report, CONFIG)[0])
 
     def test_long_report_splits_at_complete_html_lines(self):
@@ -216,14 +220,199 @@ class DeliveryTests(unittest.TestCase):
     def test_pair_requires_matching_recent_private_message(self):
         with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "test-token"}):
             bot = Telegram(Http())
-            with patch.object(bot, "call", return_value=[{"message": {"chat": {"type": "group", "id": 123}, "text": "/setup abcdefgh123456", "date": 9999999999}}]):
-                with self.assertRaises(ServiceError): bot.pair("abcdefgh123456")
+            with patch.object(bot, "call", side_effect=[{"username": "example_bot"}, [
+                    {"message": {"chat": {"type": "group", "id": 123}, "text": "/setup abcdefgh123456", "date": 2000000000}}]]), \
+                    patch("briefing.services.time.time", return_value=2000000000), patch("sys.stdout", new_callable=io.StringIO):
+                with self.assertRaisesRegex(ServiceError, "개인 메시지 없음"):
+                    bot.pair("abcdefgh123456")
 
     def test_gemini_call_limit_no_paid_fallback(self):
         with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
             client = Gemini(Http(), CONFIG)
             client.calls = CONFIG["max_model_calls"]
             with self.assertRaises(ServiceError): client.ask("test")
+
+
+class GeminiCompatibilityTests(unittest.TestCase):
+    def test_new_model_request_keeps_json_and_no_paid_tools(self):
+        response = {"candidates": [{"finishReason": "STOP", "content": {
+            "parts": [{"text": '{"ok":true}'}]}}]}
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key", "GEMINI_MODEL": "  gemini-3.5-flash-lite  "}):
+            http = Http()
+            with patch.object(http, "json", return_value=response) as request:
+                client = Gemini(http, CONFIG)
+                self.assertEqual(client.ask('Return {"ok":true}'), {"ok": True})
+            url, domains, payload, headers = request.call_args.args
+            self.assertEqual(url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent')
+            self.assertEqual(domains, ['generativelanguage.googleapis.com'])
+            self.assertEqual(headers, {'x-goog-api-key': 'test-key'})
+            self.assertEqual(payload['generationConfig']['responseMimeType'], 'application/json')
+            self.assertEqual(payload['generationConfig']['maxOutputTokens'], 6000)
+            for option in ('temperature', 'topP', 'topK'):
+                self.assertNotIn(option, payload['generationConfig'])
+            self.assertNotIn('tools', payload)
+            self.assertNotIn('test-key', json.dumps(payload))
+
+    def test_404_identifies_model_without_fallback_or_key_disclosure(self):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key", "GEMINI_MODEL": "gemini-2.5-flash-lite"}):
+            http = Http()
+            with patch.object(http, "json", side_effect=ServiceError('HTTP 404')) as request:
+                client = Gemini(http, CONFIG)
+                with self.assertRaises(ServiceError) as error:
+                    client.ask('test')
+            self.assertIn('gemini-2.5-flash-lite', str(error.exception))
+            self.assertIn('HTTP 404', str(error.exception))
+            self.assertIn('GEMINI_MODEL', str(error.exception))
+            self.assertNotIn('test-key', str(error.exception))
+            self.assertEqual(request.call_count, 1)
+
+
+class GeminiRetryTests(unittest.TestCase):
+    response = {"candidates": [{"finishReason": "STOP", "content": {
+        "parts": [{"text": '{"ok":true}'}]}}], "usageMetadata": {"totalTokenCount": 10}}
+
+    def test_transient_error_retries_same_request_then_succeeds(self):
+        for status in (502, 503, 504):
+            with self.subTest(status=status), \
+                    patch.dict(os.environ, {"GEMINI_API_KEY": "private-key", "GEMINI_MODEL": "gemini-3.5-flash-lite"}), \
+                    patch('briefing.services.time.sleep') as sleep, \
+                    patch('briefing.services.random.uniform', return_value=1), \
+                    patch('sys.stdout', new_callable=io.StringIO) as log:
+                http = Http()
+                with patch.object(http, 'json', side_effect=[ServiceError(f'HTTP {status}'), self.response]) as request:
+                    client = Gemini(http, CONFIG)
+                    self.assertEqual(client.ask('private prompt'), {'ok': True})
+                self.assertEqual(request.call_args_list[0], request.call_args_list[1])
+                sleep.assert_called_once_with(21)
+                self.assertEqual((client.calls, client.attempts, client.retries), (1, 2, 1))
+                self.assertEqual(client.usage, [{'totalTokenCount': 10}])
+                self.assertNotIn('private-key', log.getvalue())
+                self.assertNotIn('private prompt', log.getvalue())
+
+    def test_persistent_503_stops_after_two_retries(self):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), \
+                patch('briefing.services.time.sleep') as sleep, \
+                patch('briefing.services.random.uniform', return_value=0), \
+                patch('sys.stdout', new_callable=io.StringIO):
+            http = Http()
+            with patch.object(http, 'json', side_effect=ServiceError('HTTP 503')) as request:
+                client = Gemini(http, CONFIG)
+                with self.assertRaisesRegex(ServiceError, '재시도 2회를 소진'):
+                    client.ask('test')
+            self.assertEqual(request.call_count, 3)
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [20, 40])
+            self.assertEqual((client.calls, client.attempts, client.retries), (1, 3, 2))
+
+    def test_retry_budget_is_shared_across_all_sector_tasks(self):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), \
+                patch('briefing.services.time.sleep'), \
+                patch('briefing.services.random.uniform', return_value=0), \
+                patch('sys.stdout', new_callable=io.StringIO):
+            http = Http()
+            outcomes = [ServiceError('HTTP 503'), self.response, ServiceError('HTTP 503'),
+                        self.response, ServiceError('HTTP 503'), self.response]
+            with patch.object(http, 'json', side_effect=outcomes) as request:
+                client = Gemini(http, CONFIG)
+                client.ask('first')
+                client.ask('second')
+                with self.assertRaisesRegex(ServiceError, '재시도 2회를 소진'):
+                    client.ask('third')
+                client.ask('fourth')
+                with self.assertRaisesRegex(ServiceError, '실행당 AI 호출 상한'):
+                    client.ask('fifth')
+            self.assertEqual(request.call_count, 6)
+            self.assertEqual((client.calls, client.attempts, client.retries), (4, 6, 2))
+
+    def test_client_errors_do_not_trigger_retry_or_fallback(self):
+        for status in (400, 401, 403, 404, 429):
+            with self.subTest(status=status), patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), \
+                    patch('briefing.services.time.sleep') as sleep, patch('sys.stdout', new_callable=io.StringIO):
+                http = Http()
+                with patch.object(http, 'json', side_effect=ServiceError(f'HTTP {status}')) as request:
+                    client = Gemini(http, CONFIG)
+                    with self.assertRaisesRegex(ServiceError, f'HTTP {status}'):
+                        client.ask('test')
+                self.assertEqual(request.call_count, 1)
+                self.assertEqual(client.retries, 0)
+                sleep.assert_not_called()
+
+    def test_invalid_generated_json_does_not_trigger_more_api_calls(self):
+        response = copy.deepcopy(self.response)
+        response['candidates'][0]['content']['parts'][0]['text'] = '{"ok":'
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), \
+                patch('briefing.services.time.sleep') as sleep, patch('sys.stdout', new_callable=io.StringIO):
+            http = Http()
+            with patch.object(http, 'json', return_value=response) as request:
+                client = Gemini(http, CONFIG)
+                with self.assertRaisesRegex(ServiceError, 'JSON'):
+                    client.ask('test')
+            self.assertEqual(request.call_count, 1)
+            self.assertEqual(client.retries, 0)
+            sleep.assert_not_called()
+
+
+class PairDiagnosticsTests(unittest.TestCase):
+    code = "abcdefgh123456"
+    now = 2000000000
+    chat = 987654321
+
+    def message(self, age=10, chat=None, text=None):
+        return {"message": {"chat": {"type": "private", "id": self.chat if chat is None else chat},
+                            "text": "/setup " + self.code if text is None else text, "date": self.now - age}}
+
+    def run_pair(self, updates, error=None):
+        with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "private-test-token"}), \
+                patch("briefing.services.time.time", return_value=self.now), \
+                patch("sys.stdout", new_callable=io.StringIO) as log:
+            bot = Telegram(Http())
+            with patch.object(bot, "call", side_effect=[{"username": "example_bot"}, updates]) as api, \
+                    patch.object(bot, "send", return_value=True) as send:
+                if error:
+                    with self.assertRaisesRegex(ServiceError, error) as caught:
+                        bot.pair(self.code)
+                    send.assert_not_called()
+                    output = log.getvalue() + str(caught.exception)
+                else:
+                    self.assertTrue(bot.pair(self.code))
+                    send.assert_called_once()
+                    self.assertEqual(send.call_args.args[0], str(self.chat))
+                    self.assertIn("<code>" + str(self.chat) + "</code>", send.call_args.args[1])
+                    output = log.getvalue()
+                self.assertEqual([call.args[0] for call in api.call_args_list], ["getMe", "getUpdates"])
+                self.assertNotIn("offset", api.call_args_list[1].args[1])
+                for private_value in (str(self.chat), self.code, "private-test-token", "secret unrelated message"):
+                    self.assertNotIn(private_value, output)
+                self.assertIn("@example_bot", output)
+                self.assertIn("실행 시각(KST)", output)
+                return output
+
+    def test_success_only_returns_id_to_verified_private_chat(self):
+        self.run_pair([self.message(), self.message(text="secret unrelated message")])
+
+    def test_empty_queue_explains_bot_identity_and_new_run(self):
+        self.run_pair([], "수신 대기 없음")
+
+    def test_wrong_code_is_distinct_from_missing_private_message(self):
+        self.run_pair([self.message(text="/start")], "코드 불일치")
+
+    def test_expired_code_reports_age_and_exact_hour_boundary(self):
+        for age in (3600, 7200):
+            with self.subTest(age=age):
+                output = self.run_pair([self.message(age=age)], "연결 메시지 만료")
+                self.assertIn(f"{age}초", output)
+
+    def test_future_date_is_not_accepted_as_recent(self):
+        self.run_pair([self.message(age=-10)], "메시지 시각 오류")
+
+    def test_shared_code_across_chats_fails_without_sending(self):
+        self.run_pair([self.message(), self.message(chat=456)], "여러 대화에서 코드 일치")
+
+    def test_multiple_messages_from_same_chat_still_pair(self):
+        self.run_pair([self.message(age=3599), self.message()])
+
+    def test_full_queue_warns_without_consuming_updates(self):
+        output = self.run_pair([self.message(text="/start")] * 100, "코드 불일치")
+        self.assertIn("조회 한도 100개 도달", output)
 
 
 if __name__ == "__main__":
