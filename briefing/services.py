@@ -13,6 +13,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.robotparser import RobotFileParser
 
 from .core import Article, KST, article_text, canonical_url, clean, digest, domain_allowed, feed_entries, origin_for, relevant_sectors, validate_issues
+from .model_response import group_schema, parse_response
 
 
 class ServiceError(RuntimeError):
@@ -334,11 +335,22 @@ class Gemini:
         self.attempts = 0
         self.retries = 0
         self.usage = []
+        self.responses = []
         self.model = os.getenv("GEMINI_MODEL", "").strip() or config["model"]
         if not re.fullmatch(r"gemini-[a-zA-Z0-9.\-]+", self.model):
             raise ServiceError("GEMINI_MODEL 형식 오류")
 
-    def ask(self, prompt):
+    def retry(self, reason):
+        if self.retries >= 2:
+            return False
+        delay = 20 * (2 ** self.retries) + random.uniform(0, 3)
+        self.retries += 1
+        print(f"Gemini {reason}: {delay:.0f}초 뒤 같은 모델로 재시도 "
+              f"({self.retries}/2, 서버·응답 오류 합산 실행 전체 한도)", flush=True)
+        time.sleep(delay)
+        return True
+
+    def ask(self, prompt, response_schema=None):
         key = os.getenv("GEMINI_API_KEY", "").strip()
         if not key:
             raise ServiceError("GEMINI_API_KEY Secret이 없습니다")
@@ -347,6 +359,10 @@ class Gemini:
         if self.calls:
             time.sleep(15)
         self.calls += 1
+        generation = {"maxOutputTokens": self.config.get('max_output_tokens', 6000),
+                      "responseMimeType": "application/json"}
+        if response_schema is not None:
+            generation['responseJsonSchema'] = response_schema
         # Share two extra attempts across the entire run, not per article or sector.
         # With four logical calls, at most six HTTP requests are possible.
         while True:
@@ -357,17 +373,16 @@ class Gemini:
                     ["generativelanguage.googleapis.com"],
                     {"systemInstruction": {"parts": [{"text": SYSTEM}]},
                      "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                     "generationConfig": {"maxOutputTokens": self.config.get('max_output_tokens', 6000), "responseMimeType": "application/json"}},
+                     "generationConfig": generation},
                     {"x-goog-api-key": key}, timeout=100)
-                break
             except ServiceError as error:
                 transient = str(error) in {"HTTP 502", "HTTP 503", "HTTP 504"}
-                if transient and self.retries < 2:
-                    delay = 20 * (2 ** self.retries) + random.uniform(0, 3)
-                    self.retries += 1
-                    print(f"Gemini 서버 일시 오류 {error}: {delay:.0f}초 뒤 같은 모델로 재시도 "
-                          f"({self.retries}/2, 실행 전체 한도)", flush=True)
-                    time.sleep(delay)
+                envelope_error = str(error) == 'JSON 응답 해석 실패'
+                code = re.fullmatch(r'HTTP (\d{3})', str(error))
+                self.responses.append({'call': self.calls, 'attempt': self.attempts,
+                                       'parse_status': 'invalid_envelope' if envelope_error else 'http_error',
+                                       'http_status': int(code[1]) if code else None})
+                if (transient or envelope_error) and self.retry('서버 일시 오류 ' + str(error) if transient else 'API 응답 JSON 오류'):
                     continue
                 hint = "키 권한·모델 제공 여부·무료 사용량을 확인하세요"
                 if transient:
@@ -377,17 +392,20 @@ class Gemini:
                 elif str(error) == "HTTP 429":
                     hint = "호출량 또는 사용 한도 오류입니다. AI Studio의 해당 프로젝트·모델 한도를 확인하세요"
                 raise ServiceError("Gemini [" + self.model + "]: " + str(error) + " (" + hint + ")") from None
-        self.usage.append(result.get("usageMetadata", {}))
-        try:
-            candidate = result["candidates"][0]
-            if candidate.get("finishReason") != "STOP":
-                raise ValueError("incomplete")
-            data = json.loads("".join(part.get("text", "") for part in candidate["content"]["parts"] if not part.get("thought")))
-            if not isinstance(data, dict):
-                raise ValueError("not object")
-            return data
-        except (KeyError, ValueError, IndexError, TypeError):
-            raise ServiceError("AI 결과가 완성되지 않았거나 JSON 형식이 올바르지 않습니다") from None
+            self.usage.append(result.get('usageMetadata', {}) if isinstance(result, dict) else {})
+            data, info, retryable = parse_response(result)
+            self.responses.append({'call': self.calls, 'attempt': self.attempts, **info})
+            if data is not None:
+                return data
+            detail = f"응답 오류: {info['parse_status']} / 종료={info['finish_reason']}"
+            if info.get('block_reason'):
+                detail += ' / 차단=' + info['block_reason']
+            if 'output_tokens' in info:
+                detail += f" / 출력={info['output_tokens']}토큰"
+            if retryable and self.retry(detail):
+                continue
+            suffix = '실행 전체 재시도 2회를 소진했습니다' if retryable else '자동 재시도 대상이 아닙니다'
+            raise ServiceError(f"Gemini [{self.model}] {detail}. {suffix}. report.json의 model_responses 확인")
 
     def summarize(self, articles, sector, config):
         # Bound input regardless of unusually long feeds; no paid search/grounding tools enabled.
@@ -482,7 +500,7 @@ class Gemini:
                 break
         else:
             raise ServiceError('입력 예산 초과: 기사 수 또는 요약 길이를 줄여야 합니다')
-        result = self.ask(prompt)
+        result = self.ask(prompt, response_schema=group_schema(sectors, max_issues, rejected_drafts))
         if (not isinstance(result.get('issues'), list) or not isinstance(result.get('reviewed_sectors'), list)
                 or any(not isinstance(s, str) for s in result['reviewed_sectors'])
                 or set(result['reviewed_sectors']) != set(sectors)

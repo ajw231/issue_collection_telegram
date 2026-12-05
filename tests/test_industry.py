@@ -228,6 +228,35 @@ class IndustryTests(unittest.TestCase):
         self.assertEqual((report['model_calls'], request.call_count), (4, 4))
         self.assertEqual(report['edition'], '오전판')
 
+    def test_third_response_failure_is_retried_or_reported_without_losing_industry(self):
+        rows = [article(s) for s in CONFIG['sectors']]
+        industry, consumer = list(CONFIG['sectors'])[:6], list(CONFIG['sectors'])[6:]
+        broken = provider({})
+        broken['candidates'][0]['content']['parts'][0]['text'] = '{"issues":'
+        broken['usageMetadata'] = {'candidatesTokenCount': 1001}
+        coverage = [{'id': s['id'], 'name': s['name'], 'status': 'ok'} for s in SOURCES]
+        for recover in (True, False):
+            with self.subTest(recover=recover):
+                outputs = [provider(response(industry, rows[:6]))] * 2 + [broken]
+                outputs += [provider(response(consumer, rows[6:]))] * 2 if recover else [broken] * 2
+                with tempfile.TemporaryDirectory(dir=TEMP) as folder, \
+                        patch('briefing.__main__.collect', return_value=(rows, coverage)), \
+                        patch('briefing.__main__.enrich', side_effect=lambda rows, *args: rows), \
+                        patch('briefing.pipeline.collect_corroboration', return_value=([], [])), \
+                        patch('briefing.services.time.sleep'), patch('sys.stdout', new_callable=io.StringIO), \
+                        patch.dict(os.environ, {'GEMINI_API_KEY': 'test-key'}):
+                    http = Mock()
+                    http.json.side_effect = outputs
+                    report = build(CONFIG, SOURCES, MORNING, http, Journal(Path(folder) / 'state.json'))
+                self.assertEqual(report['model_attempts'], 5)
+                self.assertEqual(report['model_retries'], 1 if recover else 2)
+                self.assertEqual(report['model_calls'], 4 if recover else 3)
+                self.assertEqual(set(report['sector_errors']), set() if recover else set(consumer))
+                self.assertEqual({i['sector'] for i in report['issues']}, set(CONFIG['sectors']) if recover else set(industry))
+                self.assertEqual(report['model_responses'][2]['parse_status'], 'invalid_json')
+                self.assertEqual(report['model_responses'][2]['output_tokens'], 1001)
+                self.assertEqual(report['model_responses'][2]['finish_reason'], 'STOP')
+
     def test_group_review_must_account_for_every_sector(self):
         client = Gemini(Http(), CONFIG)
         for invalid in [{'issues': []}, {'reviewed_sectors': ['memory'], 'issues': []},

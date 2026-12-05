@@ -336,7 +336,7 @@ class GeminiRetryTests(unittest.TestCase):
                 self.assertEqual(client.retries, 0)
                 sleep.assert_not_called()
 
-    def test_invalid_generated_json_does_not_trigger_more_api_calls(self):
+    def test_invalid_generated_json_stops_at_shared_retry_limit(self):
         response = copy.deepcopy(self.response)
         response['candidates'][0]['content']['parts'][0]['text'] = '{"ok":'
         with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), \
@@ -344,11 +344,11 @@ class GeminiRetryTests(unittest.TestCase):
             http = Http()
             with patch.object(http, 'json', return_value=response) as request:
                 client = Gemini(http, CONFIG)
-                with self.assertRaisesRegex(ServiceError, 'JSON'):
+                with self.assertRaisesRegex(ServiceError, 'invalid_json.*재시도 2회를 소진'):
                     client.ask('test')
-            self.assertEqual(request.call_count, 1)
-            self.assertEqual(client.retries, 0)
-            sleep.assert_not_called()
+            self.assertEqual(request.call_count, 3)
+            self.assertEqual(client.retries, 2)
+            self.assertEqual(sleep.call_count, 2)
 
 
 class PairDiagnosticsTests(unittest.TestCase):

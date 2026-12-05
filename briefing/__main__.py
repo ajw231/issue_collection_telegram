@@ -133,7 +133,7 @@ def build(config, sources, now, http, journal):
         report['edition'] = '오전판' if end.hour == 7 else '저녁판'
     if not pool and not any(row["status"] != "failed" for row in coverage):
         report['sector_errors'] = {s: '모든 정보원 수집 실패' for s in config['sectors']}
-        report.update(model_calls=0, model_attempts=0, model_retries=0, usage=[], candidate_count=0)
+        report.update(model_calls=0, model_attempts=0, model_retries=0, model_responses=[], usage=[], candidate_count=0)
         return report
     model = Gemini(http, config)
     print("Gemini 모델: " + model.model, flush=True)
@@ -193,6 +193,7 @@ def build(config, sources, now, http, journal):
     report["model_attempts"] = model.attempts
     report["model_retries"] = model.retries
     report["usage"] = model.usage
+    report["model_responses"] = model.responses
     report["candidate_count"] = len(articles)
     return report
 
@@ -212,7 +213,7 @@ def main(argv=None):
     parser.add_argument("mode", choices=["pair", "check", "sources", "preview", "send", "scheduled", "retry_failed", "retry_ai", "retry_consumer"])
     parser.add_argument("--state", default=".state/sent.json")
     args = parser.parse_args(argv)
-    print("실행 버전: telegram-industry-v5.2", flush=True)
+    print("실행 버전: telegram-industry-v5.3", flush=True)
     config = read_json(ROOT / "config.json")
     sources = read_json(ROOT / "sources.json")
     repair_sector = {'retry_ai': 'ai', 'retry_consumer': 'consumer'}.get(args.mode)
