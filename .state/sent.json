@@ -2,7 +2,7 @@
   "schema": 1,
   "deliveries": {
     "2026-12-05:rolling_0700": {
-      "status": "in_progress",
+      "status": "complete",
       "hashes": [
         "8fdc9451c67a783d45a16856",
         "a1e9d8ff75d9c82a9ef92f13"
@@ -13,5 +13,10 @@
       ]
     }
   },
-  "articles": {}
+  "articles": {
+    "b5c0ca9ba63cfab4773378e4": "2026-12-05",
+    "302ba2459c95aabb61074119": "2026-12-05",
+    "6c0d6c91a18fbd62372a4dd9": "2026-12-05",
+    "c07d1f06b8a44a8ab93f792c": "2026-12-05"
+  }
 }
