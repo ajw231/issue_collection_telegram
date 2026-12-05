@@ -11,6 +11,15 @@
         "sent",
         "sent"
       ]
+    },
+    "2026-12-05:rolling_0700:repair:ai": {
+      "status": "in_progress",
+      "hashes": [
+        "37c77f970cbe24f2241222b8"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
