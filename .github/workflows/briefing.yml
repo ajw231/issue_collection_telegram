@@ -1,0 +1,62 @@
+name: AI Consumer Briefing
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'pair=대화방 번호, check=연결, sources=정보원, preview=미리보기, send=지금 발송'
+        required: true
+        default: check
+        type: choice
+        options: [pair, check, sources, preview, send]
+      pair_code:
+        description: 'pair 모드만: 봇에 보낸 /setup 뒤의 영문·숫자 12자 이상 코드'
+        required: false
+        type: string
+  schedule:
+    # 22:10 UTC = 다음 날 07:10 KST. 준비 후 07:30까지 대기.
+    - cron: '10 22 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-issue-briefing
+  cancel-in-progress: false
+
+jobs:
+  briefing:
+    if: github.event_name != 'schedule' || vars.ENABLE_DAILY == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run local checks
+        run: python -m unittest discover -s tests -v
+      - name: Collect and deliver
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          PAIR_CODE: ${{ inputs.pair_code }}
+          RUN_MODE: ${{ github.event_name == 'schedule' && 'scheduled' || inputs.mode }}
+          STATE_COMMIT_ENABLED: 'true'
+        run: python -m briefing "$RUN_MODE"
+      - name: Save preview and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: briefing-preview-${{ github.run_id }}
+          path: output/
+          if-no-files-found: ignore
+          retention-days: 3
+

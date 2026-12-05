@@ -1,0 +1,26 @@
+{
+  "timezone": "Asia/Seoul",
+  "window": "rolling_0700",
+  "cutoff_hour": 7,
+  "delivery_hour": 7,
+  "delivery_minute": 30,
+  "model": "gemini-2.5-flash-lite",
+  "max_candidates_per_sector": 36,
+  "max_issues_per_sector": 8,
+  "min_importance": 3,
+  "article_char_limit": 6500,
+  "max_model_calls": 4,
+  "request_timeout_seconds": 18,
+  "sectors": {
+    "ai": {
+      "name": "AI 산업",
+      "keywords": ["인공지능", "생성형", "데이터센터", "데이터 센터", "AI", "GPU", "ASIC", "HBM", "엔비디아", "NVIDIA", "OpenAI", "Anthropic", "앤트로픽", "클라우드", "hyperscal", "artificial intelligence", "data center", "datacenter", "inference", "AI server", "AI chip", "Gemini", "CoWoS", "AI infrastructure", "액체냉각", "liquid cooling"],
+      "scope": "AI Labs의 제품·수익화·사용량·자금조달, CSP의 CAPEX·클라우드 수요·실적·가이던스, GPU/ASIC·서버·네트워킹, AI 수요와 연결된 메모리·기판·패키징·소부장·전력·냉각·ESS. 수급·가격·공급계약·규제·법안의 구체적 변화. AI와 연결되지 않은 일반 반도체·전기차·배터리 기사는 제외."
+    },
+    "consumer": {
+      "name": "소비재",
+      "keywords": ["화장품", "뷰티", "음식료", "식품", "음료", "여행", "관광", "호텔", "항공", "레저", "패션", "의류", "유통", "소비", "브랜드", "면세", "백화점", "편의점", "마트", "외식", "beauty", "cosmetic", "skincare", "food", "beverage", "restaurant", "travel", "tourism", "hotel", "airline", "retail", "consumer", "apparel", "fashion", "luxury", "shopping", "brand"],
+      "scope": "화장품·음식료·패션·유통·여행레저의 국내외 새 브랜드·제품·소비 방식, 판매·예약·방문객·가격·재고 지표, 유통채널과 해외 진출 변화, 주요 업체 실적·가이던스, 관련 규제. 근거 없는 유행 단정, 할인 광고, 협찬, 인사, 단순 주가 기사는 제외."
+    }
+  }
+}
