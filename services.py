@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -203,8 +204,10 @@ class Gemini:
         self.http = http
         self.config = config
         self.calls = 0
+        self.attempts = 0
+        self.retries = 0
         self.usage = []
-        self.model = os.getenv("GEMINI_MODEL") or config["model"]
+        self.model = os.getenv("GEMINI_MODEL", "").strip() or config["model"]
         if not re.fullmatch(r"gemini-[a-zA-Z0-9.\-]+", self.model):
             raise ServiceError("GEMINI_MODEL 형식 오류")
 
@@ -217,15 +220,36 @@ class Gemini:
         if self.calls:
             time.sleep(15)
         self.calls += 1
-        try:
-            result = self.http.json(f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
-                ["generativelanguage.googleapis.com"],
-                {"systemInstruction": {"parts": [{"text": SYSTEM}]},
-                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                 "generationConfig": {"temperature": 0.1, "maxOutputTokens": 6000, "responseMimeType": "application/json"}},
-                {"x-goog-api-key": key}, timeout=100)
-        except ServiceError as error:
-            raise ServiceError("Gemini: " + str(error) + " (키 권한·모델 제공 여부·무료 사용량을 확인하세요)") from None
+        # Share two extra attempts across the entire run, not per article or sector.
+        # With four logical calls, at most six HTTP requests are possible.
+        while True:
+            self.attempts += 1
+            print(f"Gemini [{self.model}] 요청 {self.attempts}/{self.config['max_model_calls'] + 2}", flush=True)
+            try:
+                result = self.http.json(f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
+                    ["generativelanguage.googleapis.com"],
+                    {"systemInstruction": {"parts": [{"text": SYSTEM}]},
+                     "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                     "generationConfig": {"maxOutputTokens": 6000, "responseMimeType": "application/json"}},
+                    {"x-goog-api-key": key}, timeout=100)
+                break
+            except ServiceError as error:
+                transient = str(error) in {"HTTP 502", "HTTP 503", "HTTP 504"}
+                if transient and self.retries < 2:
+                    delay = 20 * (2 ** self.retries) + random.uniform(0, 3)
+                    self.retries += 1
+                    print(f"Gemini 서버 일시 오류 {error}: {delay:.0f}초 뒤 같은 모델로 재시도 "
+                          f"({self.retries}/2, 실행 전체 한도)", flush=True)
+                    time.sleep(delay)
+                    continue
+                hint = "키 권한·모델 제공 여부·무료 사용량을 확인하세요"
+                if transient:
+                    hint = "Gemini 서버 일시 오류입니다. 실행 전체 재시도 2회를 소진했습니다. 잠시 후 새로 실행하세요"
+                elif str(error) == "HTTP 404":
+                    hint = "이 프로젝트에서 해당 모델을 사용할 수 있는지 확인하세요. GitHub Actions Variables의 GEMINI_MODEL로 모델을 지정할 수 있습니다"
+                elif str(error) == "HTTP 429":
+                    hint = "호출량 또는 사용 한도 오류입니다. AI Studio의 해당 프로젝트·모델 한도를 확인하세요"
+                raise ServiceError("Gemini [" + self.model + "]: " + str(error) + " (" + hint + ")") from None
         self.usage.append(result.get("usageMetadata", {}))
         try:
             candidate = result["candidates"][0]
