@@ -298,6 +298,12 @@ def validate_issues(raw, articles, sector, config, diagnostics=None):
     accepted, rejected = [], 0
     for index, issue in enumerate(raw.get("issues", []), 1):
         try:
+            if (not isinstance(issue, dict) or type(issue.get('importance')) is not int
+                    or not 1 <= issue['importance'] <= 5
+                    or issue.get('comparison', 'single') not in ('single', 'same_fact', 'related', 'conflict')
+                    or not isinstance(issue.get('evidence'), list) or len(issue['evidence']) > 6
+                    or not isinstance(issue.get('summary_ko'), list)):
+                raise ValueError('요약 필드 누락 또는 형식 오류')
             title = clean(issue["title_ko"])
             if not title or len(title) > 200 or not re.search(r"[가-힣]", title):
                 raise ValueError("한국어 제목 필요")

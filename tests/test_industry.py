@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 from briefing.core import Article, KST, choose_candidates, relevant_sectors, render_messages, validate_issues, window_for
 from briefing.__main__ import Journal, build, main, send_once
-from briefing.services import Gemini, Http, ServiceError, collect, discover_sectors
+from briefing.services import ApiHttpError, Gemini, Http, ServiceError, collect, discover_sectors
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = json.loads((ROOT / 'config.json').read_text(encoding='utf-8'))
@@ -263,6 +263,47 @@ class IndustryTests(unittest.TestCase):
                         {'reviewed_sectors': ['memory', 'power'], 'issues': [{'sector': 'unknown'}]}]:
             with patch.object(client, 'ask', return_value=invalid), self.assertRaises(ServiceError):
                 client.group_request([article('memory'), article('power')], ['memory', 'power'], CONFIG, 6)
+
+    def test_schema_recovery_retains_consumer_repair_and_all_sector_validation(self):
+        rows = [article(s) for s in CONFIG['sectors']]
+        industry, consumer = list(CONFIG['sectors'])[:6], list(CONFIG['sectors'])[6:]
+        initial = response(consumer, rows[6:])
+        initial['issues'][1]['evidence'][0]['quote'] = 'An invented statement that never appeared in the supplied news.'
+        audited = response(consumer, rows[6:])
+        audited['issues'][1]['repair_ref'] = 'repair-1'
+        audited['repair_resolutions'] = [{'ref': 'repair-1', 'action': 'corrected', 'reason': 'corrected'}]
+        coverage = [{'id': s['id'], 'name': s['name'], 'status': 'ok'} for s in SOURCES]
+        for failure_at in (0, 3):
+            with self.subTest(failure_at=failure_at):
+                outputs = [provider(response(industry, rows[:6]))] * 2 + [provider(initial), provider(audited)]
+                outputs.insert(failure_at, ApiHttpError(400, {'api_status': 'INVALID_ARGUMENT',
+                               'error_reason': 'schema_complexity', 'api_fields': []}))
+                with tempfile.TemporaryDirectory(dir=TEMP) as folder, \
+                        patch('briefing.__main__.collect', return_value=(rows, coverage)), \
+                        patch('briefing.__main__.enrich', side_effect=lambda rows, *args: rows), \
+                        patch('briefing.pipeline.collect_corroboration', return_value=([], [])), \
+                        patch('briefing.services.time.sleep'), patch('sys.stdout', new_callable=io.StringIO), \
+                        patch.dict(os.environ, {'GEMINI_API_KEY': 'test-key'}):
+                    http = Mock()
+                    http.json.side_effect = outputs
+                    report = build(CONFIG, SOURCES, MORNING, http, Journal(Path(folder) / 'state.json'))
+                self.assertEqual(report['sector_errors'], {})
+                self.assertEqual({i['sector'] for i in report['issues']}, set(CONFIG['sectors']))
+                self.assertEqual((report['model_calls'], report['model_attempts'], report['model_retries']), (4, 5, 1))
+                self.assertEqual(report['repair_results'][0]['outcome'], 'corrected')
+                self.assertEqual(report['model_responses'][failure_at]['error_reason'], 'schema_complexity')
+                self.assertEqual(report['model_responses'][failure_at + 1]['schema_mode'], 'json')
+
+    def test_relaxed_api_schema_does_not_allow_invalid_field_values(self):
+        a = article('memory')
+        changes = [{'importance': 6}, {'importance': True}, {'importance': '5'},
+                   {'comparison': 'verified_by_magic'}, {'summary_ko': ['요약 문장입니다.'] * 4},
+                   {'evidence': response(['memory'], [a])['issues'][0]['evidence'] * 7}]
+        for change in changes:
+            raw = response(['memory'], [a])
+            raw['issues'][0].update(change)
+            with self.subTest(change=change):
+                self.assertEqual(validate_issues(raw, [a], 'memory', CONFIG), ([], 1))
 
     def test_industry_provider_failure_preserves_consumer_digest_and_diagnostics(self):
         rows = [article(s) for s in CONFIG['sectors']]

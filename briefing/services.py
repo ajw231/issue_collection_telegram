@@ -13,11 +13,17 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.robotparser import RobotFileParser
 
 from .core import Article, KST, article_text, canonical_url, clean, digest, domain_allowed, feed_entries, origin_for, relevant_sectors, validate_issues
-from .model_response import group_schema, parse_response
+from .model_response import api_error_diagnostics, basic_schema, group_schema, parse_response
 
 
 class ServiceError(RuntimeError):
     pass
+
+
+class ApiHttpError(ServiceError):
+    def __init__(self, status, diagnostics):
+        super().__init__(f'HTTP {status}')
+        self.diagnostics = diagnostics
 
 
 class DeliveryUncertain(ServiceError):
@@ -58,8 +64,19 @@ class Http:
             except HTTPError as error:
                 if error.code in (301, 302, 303, 307, 308) and payload is None:
                     url = urljoin(url, error.headers.get("Location", ""))
+                    error.close()
                     continue
                 # Never print request URLs or bodies: Telegram URLs contain the bot token.
+                diagnostics = None
+                try:
+                    if urlparse(url).hostname == 'generativelanguage.googleapis.com':
+                        diagnostics = api_error_diagnostics(error.read(32769))
+                except (OSError, TimeoutError):
+                    diagnostics = api_error_diagnostics(b'')
+                finally:
+                    error.close()
+                if diagnostics is not None:
+                    raise ApiHttpError(error.code, diagnostics) from None
                 raise ServiceError(f"HTTP {error.code}") from None
             except (URLError, TimeoutError, OSError):
                 raise ServiceError("네트워크 연결 또는 응답 시간 초과") from None
@@ -336,6 +353,7 @@ class Gemini:
         self.retries = 0
         self.usage = []
         self.responses = []
+        self.schema_disabled = False
         self.model = os.getenv("GEMINI_MODEL", "").strip() or config["model"]
         if not re.fullmatch(r"gemini-[a-zA-Z0-9.\-]+", self.model):
             raise ServiceError("GEMINI_MODEL 형식 오류")
@@ -346,7 +364,7 @@ class Gemini:
         delay = 20 * (2 ** self.retries) + random.uniform(0, 3)
         self.retries += 1
         print(f"Gemini {reason}: {delay:.0f}초 뒤 같은 모델로 재시도 "
-              f"({self.retries}/2, 서버·응답 오류 합산 실행 전체 한도)", flush=True)
+              f"({self.retries}/2, 모든 복구 요청 합산 실행 전체 한도)", flush=True)
         time.sleep(delay)
         return True
 
@@ -361,8 +379,8 @@ class Gemini:
         self.calls += 1
         generation = {"maxOutputTokens": self.config.get('max_output_tokens', 6000),
                       "responseMimeType": "application/json"}
-        if response_schema is not None:
-            generation['responseJsonSchema'] = response_schema
+        if response_schema is not None and not self.schema_disabled:
+            generation['responseJsonSchema'] = basic_schema(response_schema)
         # Share two extra attempts across the entire run, not per article or sector.
         # With four logical calls, at most six HTTP requests are possible.
         while True:
@@ -373,19 +391,46 @@ class Gemini:
                     ["generativelanguage.googleapis.com"],
                     {"systemInstruction": {"parts": [{"text": SYSTEM}]},
                      "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                     "generationConfig": generation},
+                     "generationConfig": dict(generation)},
                     {"x-goog-api-key": key}, timeout=100)
             except ServiceError as error:
                 transient = str(error) in {"HTTP 502", "HTTP 503", "HTTP 504"}
                 envelope_error = str(error) == 'JSON 응답 해석 실패'
                 code = re.fullmatch(r'HTTP (\d{3})', str(error))
+                diagnostics = error.diagnostics if isinstance(error, ApiHttpError) else {}
+                schema_mode = 'basic' if 'responseJsonSchema' in generation else 'json'
                 self.responses.append({'call': self.calls, 'attempt': self.attempts,
                                        'parse_status': 'invalid_envelope' if envelope_error else 'http_error',
-                                       'http_status': int(code[1]) if code else None})
+                                       'http_status': int(code[1]) if code else None,
+                                       'schema_mode': schema_mode, **diagnostics})
+                schema_rejected = (str(error) == 'HTTP 400' and schema_mode == 'basic' and
+                                   diagnostics.get('error_reason') in {'schema_complexity', 'schema_invalid'})
+                if schema_rejected and self.retry('API 응답 형식 거절 확인 → 기본 JSON 형식으로 변경'):
+                    generation.pop('responseJsonSchema')
+                    self.schema_disabled = True
+                    self.responses[-1]['recovery'] = 'json_mode'
+                    continue
                 if (transient or envelope_error) and self.retry('서버 일시 오류 ' + str(error) if transient else 'API 응답 JSON 오류'):
                     continue
                 hint = "키 권한·모델 제공 여부·무료 사용량을 확인하세요"
-                if transient:
+                if str(error) == 'HTTP 400':
+                    hints = {
+                        'schema_complexity': '응답 형식 제약이 API 처리 한도를 초과했습니다',
+                        'schema_invalid': 'API가 응답 형식 설정을 거절했습니다',
+                        'api_key_invalid': 'API가 키를 유효하지 않은 것으로 판정했습니다',
+                        'access_denied': 'API 접근 권한이 거절됐습니다',
+                        'precondition_failed': '프로젝트·지역·결제 등 API 사용 조건 확인이 필요합니다',
+                        'input_too_large': 'API 입력 길이 한도를 초과했습니다',
+                        'request_invalid': 'API가 요청 파라미터를 거절했습니다',
+                    }
+                    hint = hints.get(diagnostics.get('error_reason'), '요청이 거절됐으나 상세 사유를 확인할 수 없습니다')
+                    if schema_rejected:
+                        hint += '. 실행 전체 복구 요청 2회를 이미 소진했습니다'
+                    hint += ('; api_status=' + diagnostics.get('api_status', 'UNKNOWN') +
+                             ', error_reason=' + diagnostics.get('error_reason', 'unknown'))
+                    if diagnostics.get('api_fields'):
+                        hint += ', fields=' + ','.join(diagnostics['api_fields'])
+                elif transient:
                     hint = "Gemini 서버 일시 오류입니다. 실행 전체 재시도 2회를 소진했습니다. 잠시 후 새로 실행하세요"
                 elif str(error) == "HTTP 404":
                     hint = "이 프로젝트에서 해당 모델을 사용할 수 있는지 확인하세요. GitHub Actions Variables의 GEMINI_MODEL로 모델을 지정할 수 있습니다"
@@ -394,7 +439,8 @@ class Gemini:
                 raise ServiceError("Gemini [" + self.model + "]: " + str(error) + " (" + hint + ")") from None
             self.usage.append(result.get('usageMetadata', {}) if isinstance(result, dict) else {})
             data, info, retryable = parse_response(result)
-            self.responses.append({'call': self.calls, 'attempt': self.attempts, **info})
+            self.responses.append({'call': self.calls, 'attempt': self.attempts,
+                                   'schema_mode': 'basic' if 'responseJsonSchema' in generation else 'json', **info})
             if data is not None:
                 return data
             detail = f"응답 오류: {info['parse_status']} / 종료={info['finish_reason']}"
@@ -503,9 +549,12 @@ class Gemini:
         result = self.ask(prompt, response_schema=group_schema(sectors, max_issues, rejected_drafts))
         if (not isinstance(result.get('issues'), list) or not isinstance(result.get('reviewed_sectors'), list)
                 or any(not isinstance(s, str) for s in result['reviewed_sectors'])
+                or len(result['reviewed_sectors']) != len(sectors)
                 or set(result['reviewed_sectors']) != set(sectors)
                 or any(not isinstance(i, dict) or i.get('sector') not in sectors for i in result['issues'])):
             raise ServiceError('분야별 AI 결과 형식 오류 또는 검토 누락')
+        if not rejected_drafts and any(i.get('repair_ref') for i in result['issues']):
+            raise ServiceError('등록되지 않은 초안 수정 식별자')
         if rejected_drafts:
             expected = {d['ref']: d for d in rejected_drafts}
             resolutions = result.get('repair_resolutions')

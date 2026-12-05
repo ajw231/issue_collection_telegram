@@ -14,6 +14,79 @@ FINISH_REASONS = frozenset({
 BLOCK_REASONS = frozenset({'SAFETY', 'OTHER', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'IMAGE_SAFETY'})
 
 
+def api_error_diagnostics(raw):
+    """Classify a bounded Google error body without exporting its free-form text."""
+    info = {'api_status': 'UNKNOWN', 'error_reason': 'unknown', 'api_fields': []}
+    try:
+        if len(raw) > 32768:
+            return info
+        envelope = json.loads(raw)
+        error = envelope.get('error') if isinstance(envelope, dict) else None
+        if not isinstance(error, dict):
+            return info
+    except (ValueError, TypeError, RecursionError):
+        return info
+    status = error.get('status')
+    statuses = {'INVALID_ARGUMENT', 'FAILED_PRECONDITION', 'UNAUTHENTICATED', 'PERMISSION_DENIED',
+                'RESOURCE_EXHAUSTED', 'NOT_FOUND', 'INTERNAL', 'UNAVAILABLE', 'DEADLINE_EXCEEDED'}
+    if isinstance(status, str) and status in statuses:
+        info['api_status'] = status
+    message = error.get('message', '')
+    message = message.lower() if isinstance(message, str) else ''
+    reasons, fields = set(), set()
+    details = error.get('details', [])
+    for detail in details if isinstance(details, list) else []:
+        if not isinstance(detail, dict):
+            continue
+        reason = detail.get('reason')
+        if isinstance(reason, str):
+            reasons.add(reason)
+        violations = detail.get('fieldViolations', [])
+        for violation in violations if isinstance(violations, list) else []:
+            if isinstance(violation, dict) and isinstance(violation.get('field'), str):
+                field = violation['field'].lower().replace('_', '')
+                for prefix in ('generationConfig.responseJsonSchema', 'generationConfig.responseSchema',
+                               'generationConfig.maxOutputTokens', 'contents', 'systemInstruction'):
+                    if field == prefix.lower() or field.startswith((prefix.lower() + '.', prefix.lower() + '[')):
+                        fields.add(prefix)
+    info['api_fields'] = sorted(fields)
+    if 'API_KEY_INVALID' in reasons or 'api key not valid' in message or 'api key expired' in message:
+        info['error_reason'] = 'api_key_invalid'
+    elif reasons & {'API_KEY_SERVICE_BLOCKED', 'SERVICE_DISABLED', 'CONSUMER_INVALID'}:
+        info['error_reason'] = 'access_denied'
+    elif status == 'FAILED_PRECONDITION' or reasons & {'BILLING_DISABLED', 'LOCATION_POLICY_VIOLATED'}:
+        info['error_reason'] = 'precondition_failed'
+    elif status == 'PERMISSION_DENIED' or status == 'UNAUTHENTICATED':
+        info['error_reason'] = 'access_denied'
+    elif status == 'RESOURCE_EXHAUSTED':
+        info['error_reason'] = 'quota_exceeded'
+    elif status == 'NOT_FOUND':
+        info['error_reason'] = 'model_not_found'
+    elif status == 'INVALID_ARGUMENT':
+        schema_mentioned = 'schema' in message or 'generationconfig' in message
+        if schema_mentioned and re.search(r'too many states|too much branching|maximum allowed nesting depth|too complex|schema complexity|exceeds.{0,60}complexity', message):
+            info['error_reason'] = 'schema_complexity'
+        elif any('Schema' in field for field in fields) or (
+                any(x in message for x in ('responsejsonschema', 'response_json_schema', 'response schema', 'response_schema'))
+                and any(x in message for x in ('not supported', 'unsupported', 'unknown name', 'invalid', 'not enabled'))):
+            info['error_reason'] = 'schema_invalid'
+        elif re.search(r'input.{0,50}(too long|exceed)|token count.{0,50}exceed', message):
+            info['error_reason'] = 'input_too_large'
+        else:
+            info['error_reason'] = 'request_invalid'
+    return info
+
+
+def basic_schema(schema):
+    """Avoid multiplying grammar states with nested bounds/enums; validate locally."""
+    result = {k: v for k, v in schema.items() if k not in {'enum', 'minimum', 'maximum', 'minItems', 'maxItems'}}
+    if 'properties' in result:
+        result['properties'] = {name: basic_schema(value) for name, value in result['properties'].items()}
+    if 'items' in result:
+        result['items'] = basic_schema(result['items'])
+    return result
+
+
 def _unique_object(pairs):
     result = {}
     for key, value in pairs:
