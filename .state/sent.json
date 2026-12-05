@@ -31,7 +31,7 @@
       ],
       "parts": [
         "sent",
-        "pending",
+        "sent",
         "ready"
       ]
     }
