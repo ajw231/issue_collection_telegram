@@ -40,6 +40,9 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
             row['candidates'] += 1
             row[a.evidence_scope] = row.get(a.evidence_scope, 0) + 1
         report['input_source_stats'][sector] = counts
+        report.setdefault('sector_progress', {})[sector] = {
+            'collected': sum(sector in a.sectors for a in pool), 'reviewed': len(chosen[sector]),
+            'drafts': 0, 'audited': 0, 'duplicates_removed': 0, 'limit_removed': 0, 'selected': 0}
         print(details['name'] + ' 입력: ' + (', '.join(f'{k} {v["candidates"]}건' for k, v in counts.items()) or '후보 없음'), flush=True)
         if not chosen[sector] and not source_available(sector, sources, coverage):
             report['sector_errors'][sector] = '기본 정보원 수집 실패'
@@ -57,6 +60,7 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
             drafts, pending, unresolved_sectors = [], [], set()
             for sector in sectors:
                 rows = [i for i in raw['issues'] if i['sector'] == sector]
+                report['sector_progress'][sector]['drafts'] = len(rows)
                 for index, row in enumerate(rows, 1):
                     before = len(report.get('validation_rejections', []))
                     accepted, rejected = validate_stage([row], selected, sector, config, report, 'selection')
@@ -83,7 +87,11 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                     for d in report['validation_rejections'][before:]:
                         d['repair_ref'] = ref
             # Enforce the total cap even if a provider ignores it. No quota is filled.
-            drafts = diversify_issues(drafts, maximum)
+            limited = diversify_issues(drafts, maximum)
+            for item in drafts:
+                if item not in limited:
+                    report['sector_progress'][item['sector']]['limit_removed'] += 1
+            drafts = limited
             if not drafts and not pending:
                 continue
             review = {a.url: a for a in selected}
@@ -131,6 +139,7 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                     report['sector_errors'][sector] = '검수 결과의 근거 또는 기존 이슈 연결 확인 실패'
                     unresolved_sectors.add(sector)
                 audited.extend(anchored)
+                report['sector_progress'][sector]['audited'] = len(anchored)
             for candidate in pending:
                 ref, sector = candidate['ref'], candidate['sector']
                 resolution = resolutions.get(ref, {})
@@ -145,8 +154,13 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                     report['sector_errors'][sector] = '탈락 초안 재검토 후에도 근거 검증 실패'
                     outcome = 'still_invalid'
                 report.setdefault('repair_results', []).append({'sector': sector, 'ref': ref, 'outcome': outcome})
-            for issue in diversify_issues(audited, maximum):
+            limited = diversify_issues(audited, maximum)
+            for item in audited:
+                if item not in limited:
+                    report['sector_progress'][item['sector']]['limit_removed'] += 1
+            for issue in limited:
                 if set(issue['article_ids']) & used_ids:
+                    report['sector_progress'][issue['sector']]['duplicates_removed'] += 1
                     continue
                 used_ids.update(issue['article_ids'])
                 report['issues'].append(issue)
@@ -159,6 +173,7 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
 
     for sector in config['sectors']:
         issues = [i for i in report['issues'] if i['sector'] == sector]
+        report['sector_progress'][sector]['selected'] = len(issues)
         names = {s['name'] for i in issues for s in i['sources']}
         regions = {s['region'] for i in issues for s in i['sources']}
         warnings = []

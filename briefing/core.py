@@ -387,31 +387,121 @@ def diversify_issues(issues, limit):
     return selected
 
 
+def edition_date(report):
+    try:
+        date = datetime.fromisoformat(report['date']).strftime('%y.%m.%d')
+    except ValueError:
+        date = report['date']
+    edition = {'오전판': '오전', '저녁판': '오후'}.get(report.get('edition'), report.get('edition', ''))
+    return (date + ' ' + edition).strip()
+
+
+def compact_window(report):
+    # The exact half-open timestamps remain in report.json; show a concise reading window.
+    return report['window_label'].replace(' KST (종료 시각 미포함)', ' · KST').replace(' ~ ', ' → ')
+
+
+def sector_outcome(report, sector):
+    count = sum(i['sector'] == sector for i in report['issues'])
+    progress = report.get('sector_progress', {}).get(sector, {})
+    reviewed = progress.get('reviewed')
+    if reviewed is None and sector in report.get('input_source_stats', {}):
+        reviewed = sum(x['candidates'] for x in report['input_source_stats'][sector].values())
+    prefix = f'검토 {reviewed}건 · ' if reviewed is not None else ''
+    if sector in report.get('sector_errors', {}):
+        return prefix + (f'선정 {count}건 · ⚠️ 일부 처리 오류' if count else '⚠️ 처리 오류')
+    if count:
+        return prefix + f'선정 {count}건'
+    excluded = sum(x['sector'] == sector for x in report.get('filtered_issues', []))
+    if excluded:
+        result = f'선정 0건 · 검수 제외 {excluded}건'
+    elif progress.get('duplicates_removed'):
+        result = '선정 0건 · 다른 부문과 중복 제외'
+    elif progress.get('limit_removed'):
+        result = '선정 0건 · 편성 상한으로 제외'
+    elif reviewed == 0:
+        result = '신규 후보 없음' if progress.get('collected', 0) else '후보 미확보'
+    elif progress.get('drafts'):
+        result = '선정 0건 · 최종 검수 후 미선정'
+    elif reviewed is not None:
+        result = '선정 0건 · 검토 후 미선정'
+    else:
+        result = '선정 0건 · 상세 기록 없음'
+    return prefix + result
+
+
+def render_overview(report, config, failed_core):
+    title = '보충 브리핑' if report.get('supplemental') else '산업 브리핑'
+    lines = [f"<b>🗞️ {title} / {html.escape(edition_date(report))}</b>",
+             '🕒 ' + html.escape(compact_window(report)),
+             f"\n{len(config['sectors'])}개 부문 · 선정 이슈 {len(report['issues'])}건"]
+    previous_group = None
+    for sector, details in config['sectors'].items():
+        group = details.get('group')
+        if group != previous_group:
+            lines.append('\n<b>' + html.escape(config['groups'][group]['name']) + '</b>')
+            previous_group = group
+        name = (details.get('icon', '') + ' ' + details['name']).strip()
+        lines.append(html.escape(name) + ' — ' + html.escape(sector_outcome(report, sector)))
+    lines.append('\n미선정·후보 미확보는 해당 산업에 뉴스가 없다는 뜻이 아닙니다.')
+    filtered = report.get('filtered_issues', [])
+    if filtered:
+        lines.append(f'검수에서 초안 {len(filtered)}건을 제외했습니다. 검증을 통과한 이슈만 제공합니다.')
+    if failed_core:
+        lines.append('⚠️ 일부 기본 매체 수집 실패: ' + html.escape(', '.join(failed_core)))
+    if not report['issues'] and not report.get('sector_errors'):
+        lines.append('확보한 기사 중 선정 기준을 충족한 신규 이슈가 없습니다.')
+    return '\n'.join(lines)
+
+
+def compact_quality_notes(warnings):
+    notes = []
+    for warning in warnings:
+        if '복수·공식 출처 대조 조건' in warning:
+            note = '복수·공식 출처 대조 미충족'
+        elif '해외 후보를 검토했지만' in warning:
+            note = '해외 후보 검토·최종 미선정'
+        else:
+            note = warning
+        if note not in notes:
+            notes.append(note)
+    return notes
+
+
 def render_messages(report, config):
     messages = []
     coverage = report["coverage"]
     failed_core = [x["name"] for x in coverage if x["status"] == "failed" and not x.get("supplemental")]
-    if failed_core:
+    modern = bool(config.get('groups'))
+    if modern:
+        messages.append(render_overview(report, config, failed_core))
+    elif failed_core:
         messages.append("⚠️ 오늘 일부 기본 매체의 기사 수집을 완료하지 못했습니다: " + ", ".join(failed_core) + ". 아래 내용은 확보된 출처 기준입니다.")
     filtered = report.get('filtered_issues', [])
-    if filtered:
+    if filtered and not modern:
         messages.append(f"검수 안내: 근거 부족·중복·범위 밖 등의 사유로 초안 {len(filtered)}건을 제외했습니다. 검증을 통과한 이슈만 제공합니다.")
     for sector, details in config["sectors"].items():
         sector_issues = [x for x in report['issues'] if x['sector'] == sector]
         if config.get('groups') and not sector_issues and sector not in report.get('sector_errors', {}):
             continue
-        edition = (' · ' + report['edition']) if report.get('edition') else ''
-        header = f"<b>{html.escape(details['name'])} | {html.escape(report['date'] + edition)}</b>\n집계 {html.escape(report['window_label'])}\n"
+        if modern:
+            name = (details.get('icon', '') + ' ' + details['name']).strip()
+            header = f"<b>{html.escape(name)} / {html.escape(edition_date(report))}</b>\n🕒 {html.escape(compact_window(report))}\n"
+        else:
+            edition = (' · ' + report['edition']) if report.get('edition') else ''
+            header = f"<b>{html.escape(details['name'])} | {html.escape(report['date'] + edition)}</b>\n집계 {html.escape(report['window_label'])}\n"
         if report.get('supplemental'):
             header += "실패 분야 보충본\n"
-        for warning in report.get('quality_warnings', {}).get(sector, []):
-            header += "⚠️ " + html.escape(warning) + "\n"
+        warnings = report.get('quality_warnings', {}).get(sector, [])
+        if not modern:
+            for warning in warnings:
+                header += "⚠️ " + html.escape(warning) + "\n"
         blocks = []
         for i, issue in enumerate([x for x in report["issues"] if x["sector"] == sector], 1):
             lines = [f"\n<b>{i}. {html.escape(issue['title'])}</b>", f"[{html.escape(issue['label'])}]"]
             lines.extend("• " + html.escape(x) for x in issue["summary"])
             for source in issue["sources"][:3]:
-                lines.append(f'<a href="{html.escape(source["url"], quote=True)}">{html.escape(source["name"])}</a>')
+                lines.append(('↗ ' if modern else '') + f'<a href="{html.escape(source["url"], quote=True)}">{html.escape(source["name"])}</a>')
             blocks.append("\n".join(lines))
         if blocks and sector in report.get('sector_errors', {}):
             blocks.append('\n⚠️ 이 부문의 일부 초안은 검증을 완료하지 못해 제외했습니다. retry_failed로 보충할 수 있습니다.')
@@ -423,6 +513,8 @@ def render_messages(report, config):
                           + "복구 후 " + ('retry_failed' if config.get('groups') else ('retry_ai' if sector == 'ai' else 'retry_consumer')) + " 모드로 실패 분야만 보충할 수 있습니다."]
             else:
                 blocks = ["\n확보한 기사 중 선정 기준을 충족한 신규 이슈가 없습니다."]
+        if modern and warnings:
+            blocks.append('\nℹ️ ' + html.escape(' · '.join(compact_quality_notes(warnings))))
         current = header
         for block in blocks:
             for line in block.split("\n"):
@@ -433,7 +525,4 @@ def render_messages(report, config):
                     current = header + "(계속)\n"
                 current += line + "\n"
         messages.append(current)
-    if not report['issues'] and not report.get('sector_errors') and config.get('groups'):
-        messages.append(f"<b>{html.escape(report['date'])} {html.escape(report.get('edition', '산업 브리핑'))}</b>\n"
-                        + '집계 ' + html.escape(report['window_label']) + '\n확보한 기사 중 선정 기준을 충족한 신규 이슈가 없습니다.')
     return messages

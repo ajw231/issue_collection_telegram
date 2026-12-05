@@ -94,7 +94,8 @@
           "Oracle",
           "CoreWeave"
         ]
-      }
+      },
+      "icon": "🧠"
     },
     "memory": {
       "name": "메모리",
@@ -153,7 +154,8 @@
           "CXMT",
           "YMTC"
         ]
-      }
+      },
+      "icon": "💾"
     },
     "compute_foundry": {
       "name": "비메모리·파운드리",
@@ -217,7 +219,8 @@
           "Broadcom",
           "Qualcomm"
         ]
-      }
+      },
+      "icon": "🖥️"
     },
     "components": {
       "name": "기판·패키징·소부장",
@@ -297,7 +300,8 @@
           "Ibiden",
           "Unimicron"
         ]
-      }
+      },
+      "icon": "🔬"
     },
     "power": {
       "name": "전력기기",
@@ -357,7 +361,8 @@
           "Siemens Energy",
           "Eaton"
         ]
-      }
+      },
+      "icon": "🔌"
     },
     "batteries": {
       "name": "이차전지",
@@ -425,7 +430,8 @@
           "BYD",
           "Panasonic"
         ]
-      }
+      },
+      "icon": "⚡"
     },
     "beauty": {
       "name": "화장품·뷰티",
@@ -490,7 +496,8 @@
           "Sephora",
           "Amorepacific"
         ]
-      }
+      },
+      "icon": "💄"
     },
     "food": {
       "name": "음식료",
@@ -558,7 +565,8 @@
           "Starbucks",
           "Samyang"
         ]
-      }
+      },
+      "icon": "🍽️"
     },
     "retail": {
       "name": "패션·유통",
@@ -638,7 +646,8 @@
           "Costco",
           "Coupang"
         ]
-      }
+      },
+      "icon": "🛍️"
     },
     "travel": {
       "name": "여행·레저",
@@ -706,7 +715,8 @@
           "Hilton",
           "Carnival"
         ]
-      }
+      },
+      "icon": "✈️"
     }
   }
 }

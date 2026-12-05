@@ -297,9 +297,41 @@ class IndustryTests(unittest.TestCase):
         self.assertIn('신규 이슈가 없습니다', messages[0])
         report['sector_errors'] = {'memory': 'HTTP 503'}
         messages = render_messages(report, CONFIG)
-        self.assertEqual(len(messages), 1)
-        self.assertIn('뉴스가 없다는 뜻은 아닙니다', messages[0])
-        self.assertIn('retry_failed', messages[0])
+        self.assertEqual(len(messages), 2)
+        self.assertIn('뉴스가 없다는 뜻은 아닙니다', messages[1])
+        self.assertIn('retry_failed', messages[1])
+
+    def test_overview_keeps_all_sectors_and_distinguishes_empty_filtered_failed_and_selected(self):
+        a = article('batteries')
+        issues, _ = validate_issues(response(['batteries'], [a]), [a], 'batteries', CONFIG)
+        report = {'date': '2026-12-05', 'edition': '오전판',
+                  'window_label': '12/04 19:00 ~ 12/05 07:00 KST (종료 시각 미포함)',
+                  'coverage': [], 'issues': issues, 'sector_errors': {'memory': 'HTTP 503'},
+                  'sector_progress': {
+                      'ai_cloud': {'reviewed': 8, 'drafts': 0},
+                      'memory': {'reviewed': 7}, 'components': {'reviewed': 0, 'collected': 0},
+                      'power': {'reviewed': 2, 'drafts': 1, 'duplicates_removed': 1},
+                      'batteries': {'reviewed': 8}},
+                  'filtered_issues': [{'sector': 'beauty', 'reason': 'unsupported'}],
+                  'quality_warnings': {'batteries': ['확보한 근거에서 복수·공식 출처 대조 조건을 충족한 이슈가 없습니다.',
+                                                   '해외 후보를 검토했지만 이번 선정 결과에는 포함되지 않았습니다.']}}
+        messages = render_messages(report, CONFIG)
+        overview = messages[0]
+        for details in CONFIG['sectors'].values():
+            self.assertIn(details['name'], overview)
+        self.assertIn('검토 8건 · 선정 0건 · 검토 후 미선정', overview)
+        self.assertIn('검토 7건 · ⚠️ 처리 오류', overview)
+        self.assertIn('후보 미확보', overview)
+        self.assertIn('다른 부문과 중복 제외', overview)
+        self.assertIn('검수 제외 1건', overview)
+        self.assertIn('검토 8건 · 선정 1건', overview)
+        # Overview + a failed-sector notice + the actual battery message, no seven blank articles.
+        self.assertEqual(len(messages), 3)
+        battery = messages[-1]
+        self.assertIn('<b>⚡ 이차전지 / 26.12.05 오전</b>', battery)
+        self.assertIn('[단일 출처]', battery)
+        self.assertIn('복수·공식 출처 대조 미충족', battery)
+        self.assertGreater(battery.index('ℹ️'), battery.index('↗'))
 
     def test_schedule_is_0700_and_1900_kst(self):
         workflow = (ROOT / '.github/workflows/briefing.yml').read_text(encoding='utf-8')
