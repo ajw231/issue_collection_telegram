@@ -333,5 +333,91 @@
     "feeds": [],
     "discovery_query": "site:utilitydive.com when:2d",
     "language": "en"
+  },
+  {
+    "id": "us_doe",
+    "name": "미국 에너지부",
+    "region": "해외",
+    "kind": "official",
+    "sectors": [
+      "power",
+      "batteries",
+      "ai_cloud"
+    ],
+    "domains": [
+      "energy.gov"
+    ],
+    "feeds": [
+      "https://www.energy.gov/rss/energygov/2193718"
+    ],
+    "discovery_query": "site:energy.gov (electricity OR transmission OR grid OR battery) when:2d",
+    "language": "en",
+    "supplemental": true
+  },
+  {
+    "id": "ferc",
+    "name": "미국 FERC",
+    "region": "해외",
+    "kind": "official",
+    "sectors": [
+      "power",
+      "batteries"
+    ],
+    "domains": [
+      "ferc.gov"
+    ],
+    "feeds": [],
+    "discovery_query": "site:ferc.gov (transmission OR interconnection OR electricity OR reliability OR tariff) when:2d",
+    "language": "en",
+    "supplemental": true
+  },
+  {
+    "id": "us_congress",
+    "name": "미 의회·에너지위원회",
+    "region": "해외",
+    "kind": "official",
+    "sectors": [
+      "power",
+      "batteries",
+      "ai_cloud"
+    ],
+    "domains": [
+      "congress.gov",
+      "energy.senate.gov",
+      "energycommerce.house.gov"
+    ],
+    "feeds": [],
+    "discovery_query": "(site:congress.gov OR site:energy.senate.gov OR site:energycommerce.house.gov) (energy OR permitting OR transmission OR electricity) when:2d",
+    "language": "en",
+    "supplemental": true
+  },
+  {
+    "id": "govinfo",
+    "name": "미 정부 법안·법률 원문",
+    "region": "해외",
+    "kind": "official",
+    "sectors": [
+      "ai_cloud",
+      "memory",
+      "compute_foundry",
+      "components",
+      "power",
+      "batteries",
+      "beauty",
+      "food",
+      "retail",
+      "travel"
+    ],
+    "domains": [
+      "govinfo.gov"
+    ],
+    "feeds": [
+      "https://www.govinfo.gov/rss/bills.xml",
+      "https://www.govinfo.gov/rss/bills-enr.xml",
+      "https://www.govinfo.gov/rss/plaw.xml"
+    ],
+    "discovery_query": "site:govinfo.gov (energy OR transmission OR permitting OR semiconductor OR tariff) when:2d",
+    "language": "en",
+    "supplemental": true
   }
 ]

@@ -4,7 +4,7 @@ import hashlib
 import html
 import json
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
@@ -82,6 +82,7 @@ class Article:
     evidence_scope: str
     sectors: list[str]
     origin: str = ""
+    discovery: dict[str, list[str]] = field(default_factory=dict)
 
     def to_dict(self):
         return asdict(self)
@@ -260,6 +261,32 @@ def relevant_sectors(title, excerpt, source, config):
     return result
 
 
+def candidate_sectors(title, excerpt, source, config):
+    # Publisher coverage is a routing envelope, NOT an asserted article classification.
+    # Contextual selection must see items even when their headline lacks industry terms.
+    if config.get('screening_mode') == 'contextual':
+        groups = {config['sectors'][s].get('group') for s in source['sectors'] if s in config['sectors']}
+        return [s for s, details in config['sectors'].items() if details.get('group') in groups]
+    return relevant_sectors(title, excerpt, source, config)
+
+
+def merge_candidate(existing, incoming):
+    existing.sectors = sorted(set(existing.sectors + incoming.sectors))
+    for sector, lanes in incoming.discovery.items():
+        existing.discovery[sector] = sorted(set(existing.discovery.get(sector, []) + lanes))
+    return existing
+
+
+def crypto_market_only(article):
+    # A precision guard for a known false positive, not a positive sector classifier.
+    crypto = re.search(r'비트코인|이더리움|암호화폐|가상자산|가상화폐|bitcoin|ethereum|cryptocurrenc', article.title, re.I)
+    if not crypto:
+        return False
+    commerce = re.search(r'가맹점|백화점|편의점|쇼핑몰|온라인.?쇼핑|의류|화장품|merchant|checkout|retail store|shopping|apparel|cosmetic', article.title, re.I)
+    commercial_event = re.search(r'결제|판매|매출|구매|payment|accept|sales|purchase', article.title, re.I)
+    return not (commerce and commercial_event)
+
+
 def origin_for(article):
     text = (article.title + " " + article.text).lower()
     if article.source_id != "reuters" and re.search(r"로이터.{0,20}(인용|보도|통신)|according to reuters|reuters reported|\(reuters\)", text):
@@ -288,6 +315,30 @@ def choose_candidates(articles, sector, limit, primary_sources=None):
         for key in order:
             if pools[key] and len(selected) < limit:
                 selected.append(pools[key].pop(0))
+    return selected
+
+
+def choose_review_candidates(articles, sector, config, primary_sources=None):
+    limit = config['max_candidates_per_sector']
+    if config.get('screening_mode') != 'contextual':
+        return choose_candidates(articles, sector, limit, primary_sources)
+    eligible = [a for a in articles if sector in a.sectors]
+    lanes = ('official', 'policy', 'company', 'industry', 'feed')
+    queues = {}
+    for lane in lanes:
+        rows = [a for a in eligible if lane in a.discovery.get(sector, []) or
+                (lane == 'official' and a.kind == 'official') or
+                (lane == 'feed' and not a.discovery.get(sector))]
+        queues[lane] = choose_candidates(rows, sector, len(rows), primary_sources)
+    selected, seen = [], set()
+    while len(selected) < limit and any(queues.values()):
+        for lane in lanes:
+            while queues[lane] and queues[lane][0].url in seen:
+                queues[lane].pop(0)
+            if queues[lane] and len(selected) < limit:
+                article = queues[lane].pop(0)
+                selected.append(article)
+                seen.add(article.url)
     return selected
 
 
@@ -327,6 +378,20 @@ def validate_issues(raw, articles, sector, config, diagnostics=None):
             if not 1 <= len(lines) <= 3 or any(not re.search(r"[가-힣]", line) or len(line) > 450 for line in lines):
                 raise ValueError("요약 형식 오류")
             is_consumer = sector == "consumer" or config['sectors'][sector].get('group') == 'consumer'
+            if is_consumer and all(crypto_market_only(a) for a in unique.values()):
+                raise ValueError('소비재와 무관한 가상자산 시황')
+            if config.get('screening_mode') == 'contextual':
+                if issue.get('event_type') not in ('company', 'industry', 'demand', 'policy'):
+                    raise ValueError('사업 관련성 검토 누락')
+                scope_quote = clean(issue.get('scope_quote', ''))
+                if len(scope_quote) < 12 or not any(scope_quote in clean(a.title + ' ' + a.text) for a in unique.values()):
+                    raise ValueError('사업 관련성 근거 확인 실패')
+                stages = ('not_policy', 'proposal', 'committee', 'one_chamber', 'both_chambers',
+                          'enacted', 'effective', 'regulatory_proposal', 'regulatory_final', 'court', 'unclear')
+                if issue.get('policy_stage') not in stages:
+                    raise ValueError('정책 진행 단계 검토 누락')
+                if (issue['event_type'] == 'policy') == (issue['policy_stage'] == 'not_policy'):
+                    raise ValueError('정책 진행 단계 검토 누락')
             if is_consumer and re.search(FINANCE_TOPICS, title, re.I) and not consumer_in_scope(title):
                 raise ValueError("금융소비자 이슈 제외")
             if sector == "consumer" and not consumer_in_scope(title, " ".join(lines)):
@@ -362,13 +427,16 @@ def validate_issues(raw, articles, sector, config, diagnostics=None):
                                           "scope": a.evidence_scope} for a in unique.values()]})
             if isinstance(issue.get('repair_ref'), str) and re.fullmatch(r'repair-\d+', issue['repair_ref']):
                 accepted[-1]['repair_ref'] = issue['repair_ref']
+            if config.get('screening_mode') == 'contextual':
+                accepted[-1].update({k: issue[k] for k in ('event_type', 'scope_quote', 'policy_stage')})
         except (KeyError, ValueError, TypeError, AttributeError) as error:
             rejected += 1
             if diagnostics is not None:
                 # Fixed reason labels only; never log arbitrary provider text or source content.
                 reasons = {'한국어 제목 필요', '분야가 다른 기사', '원문에 없는 근거', '근거 없음',
                            '요약 형식 오류', '금융소비자 이슈 제외', '소비재 범위 밖 이슈', '입력 목록에 없는 기사 ID',
-                           '여행업과 무관한 정치행사 이동'}
+                           '여행업과 무관한 정치행사 이동', '소비재와 무관한 가상자산 시황',
+                           '사업 관련성 검토 누락', '사업 관련성 근거 확인 실패', '정책 진행 단계 검토 누락'}
                 reason = str(error) if str(error) in reasons else '요약 필드 누락 또는 형식 오류'
                 diagnostics.append({'sector': sector, 'issue_index': index, 'reason': reason})
     accepted.sort(key=lambda x: x["importance"], reverse=True)
@@ -448,8 +516,17 @@ def render_overview(report, config, failed_core):
             lines.append('\n<b>' + html.escape(config['groups'][group]['name']) + '</b>')
             previous_group = group
         name = (details.get('icon', '') + ' ' + details['name']).strip()
-        lines.append(html.escape(name) + ' — ' + html.escape(sector_outcome(report, sector)))
+        outcome = sector_outcome(report, sector)
+        target = report.get('coverage_targets', {}).get(sector, {})
+        if target.get('shortfall'):
+            explanations = {'processing_failed': '처리 오류', 'candidate_shortage': '후보 부족',
+                            'validation_filtered': '근거·범위 검수 제외', 'deduplicated': '중복 제외',
+                            'selected_below_target': '선정 목표 미달'}
+            outcome += ' · 목표 ' + str(target['target_min']) + '~' + str(target['target_max']) + '건 / ' + explanations.get(target['reason'], '목표 미달')
+        lines.append(html.escape(name) + ' — ' + html.escape(outcome))
     lines.append('\n미선정·후보 미확보는 해당 산업에 뉴스가 없다는 뜻이 아닙니다.')
+    if config.get('screening_mode') == 'contextual':
+        lines.append('부문별 3~5건 목표 · 실제 사업·정책 내용으로 선정 · 부족분은 오래된 기사나 무관한 뉴스로 채우지 않습니다.')
     filtered = report.get('filtered_issues', [])
     if filtered:
         lines.append(f'검수에서 초안 {len(filtered)}건을 제외했습니다. 검증을 통과한 이슈만 제공합니다.')
@@ -505,6 +582,12 @@ def render_messages(report, config):
         blocks = []
         for i, issue in enumerate([x for x in report["issues"] if x["sector"] == sector], 1):
             lines = [f"\n<b>{i}. {html.escape(issue['title'])}</b>", f"[{html.escape(issue['label'])}]"]
+            if issue.get('event_type') == 'policy':
+                stages = {'proposal': '법안 발의·제안', 'committee': '위원회 단계', 'one_chamber': '한쪽 의회 통과',
+                          'both_chambers': '양원 통과', 'enacted': '법률 성립', 'effective': '시행',
+                          'regulatory_proposal': '규칙안·의견 수렴', 'regulatory_final': '규제기관 최종 결정',
+                          'court': '법원 판단', 'unclear': '세부 진행 단계 미확인'}
+                lines.append('🏛️ ' + stages.get(issue.get('policy_stage'), '진행 단계 미확인') + ' · 기사 기준')
             lines.extend("• " + html.escape(x) for x in issue["summary"])
             for source in issue["sources"][:3]:
                 lines.append(('↗ ' if modern else '') + f'<a href="{html.escape(source["url"], quote=True)}">{html.escape(source["name"])}</a>')

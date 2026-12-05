@@ -12,7 +12,7 @@ from urllib.parse import urljoin, urlparse, urlencode
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.robotparser import RobotFileParser
 
-from .core import Article, KST, article_text, canonical_url, clean, digest, domain_allowed, feed_entries, origin_for, relevant_sectors, validate_issues
+from .core import Article, KST, article_text, candidate_sectors, canonical_url, clean, digest, domain_allowed, feed_entries, merge_candidate, origin_for, relevant_sectors, validate_issues
 from .model_response import api_error_diagnostics, basic_schema, group_schema, parse_response
 
 
@@ -126,12 +126,13 @@ def _collect_sequential(source_list, config, start, end, http):
                 for row in entries:
                     if not start <= row["published"] < end or not domain_allowed(row["url"], source["domains"]):
                         continue
-                    sectors = relevant_sectors(row["title"], row["excerpt"], source, config)
+                    sectors = candidate_sectors(row["title"], row["excerpt"], source, config)
                     if not sectors:
                         continue
                     scope = "feed_excerpt" if len(row["excerpt"]) >= 80 else "headline"
                     article = Article(digest(row["url"]), source["id"], source["name"], source["region"], source["kind"],
-                                      row["title"], row["url"], row["published"].isoformat(), row["excerpt"], scope, sectors)
+                                      row["title"], row["url"], row["published"].isoformat(), row["excerpt"], scope, sectors,
+                                      discovery={s: ['official' if source['kind'] == 'official' else 'feed'] for s in sectors})
                     articles.setdefault(row["url"], article)
                     status["usable"] += 1
             except (ServiceError, ValueError, LookupError) as error:
@@ -149,11 +150,12 @@ def _collect_sequential(source_list, config, start, end, http):
                             or not domain_allowed(row["url"], ["news.google.com", *source['domains']])
                             or not domain_allowed(row['source_url'], source['domains'])):
                         continue
-                    sectors = relevant_sectors(row["title"], "", source, config)
+                    sectors = candidate_sectors(row["title"], "", source, config)
                     if not sectors:
                         continue
                     articles.setdefault(row["url"], Article(digest(row["url"]), source["id"], source["name"], source["region"],
-                        source["kind"], row["title"], row["url"], row["published"].isoformat(), "", "headline", sectors))
+                        source["kind"], row["title"], row["url"], row["published"].isoformat(), "", "headline", sectors,
+                        discovery={s: ['official' if source['kind'] == 'official' else 'feed'] for s in sectors}))
                     status["usable"] += 1
             except Exception:
                 status["errors"].append("보조 기사 목록 수집 실패")
@@ -177,7 +179,7 @@ def collect(source_list, config, start, end, http):
         for article in additions:
             old = merged.get(article.url)
             if old:
-                old.sectors = sorted(set(old.sectors + article.sectors))
+                merge_candidate(old, article)
             else:
                 merged[article.url] = article
         for row in coverage:
@@ -196,17 +198,20 @@ def discover_sectors(source_list, config, start, end, http):
         for language in ('ko', 'en'):
             publishers = [s for s in source_list if sector in s['sectors'] and s['language'] == language]
             if publishers:
-                jobs.append((sector, details, language, publishers))
+                if config.get('screening_mode') == 'contextual':
+                    for lane, terms in details['discovery_queries'][language].items():
+                        jobs.append((sector, details, language, publishers, lane, terms))
+                else:
+                    jobs.append((sector, details, language, publishers, 'industry', details['search_terms'][language]))
     def one(job):
-        sector, details, language, publishers = job
+        sector, details, language, publishers, lane, terms = job
         client = Http(http.timeout) if type(http) is Http else http
         domains = sorted({d for s in publishers for d in s['domains']})
         # Curated company and product names, never arbitrary feed text, form discovery queries.
-        terms = details['search_terms'][language]
         query = '(' + ' OR '.join('"' + term.replace('"', '') + '"' for term in terms) + ') ('
         query += ' OR '.join('site:' + d for d in domains) + ') when:2d'
         url = discovery_url({'discovery_query': query, 'language': language})
-        status = {'sector': sector, 'language': language, 'source_ids': [s['id'] for s in publishers],
+        status = {'sector': sector, 'language': language, 'lane': lane, 'source_ids': [s['id'] for s in publishers],
                   'status': 'failed', 'usable': 0}
         articles = []
         try:
@@ -218,11 +223,12 @@ def discover_sectors(source_list, config, start, end, http):
                 publisher = next((s for s in publishers if domain_allowed(row['source_url'], s['domains'])), None)
                 if not publisher or not domain_allowed(row['url'], ['news.google.com', *publisher['domains']]):
                     continue
-                sectors = relevant_sectors(row['title'], '', publisher, config)
+                sectors = candidate_sectors(row['title'], '', publisher, config)
                 if sector not in sectors:
                     continue
                 articles.append(Article(digest(row['url']), publisher['id'], publisher['name'], publisher['region'],
-                                        publisher['kind'], row['title'], row['url'], row['published'].isoformat(), '', 'headline', sectors))
+                                        publisher['kind'], row['title'], row['url'], row['published'].isoformat(), '', 'headline', sectors,
+                                        discovery={sector: [lane, *(['official'] if publisher['kind'] == 'official' else [])]}))
             status['usable'] = len(articles)
         except (ServiceError, ValueError, LookupError):
             pass
@@ -231,7 +237,10 @@ def discover_sectors(source_list, config, start, end, http):
     with ThreadPoolExecutor(max_workers=6) as workers:
         for articles, status in workers.map(one, jobs):
             for a in articles:
-                found.setdefault(a.url, a)
+                if a.url in found:
+                    merge_candidate(found[a.url], a)
+                else:
+                    found[a.url] = a
             statuses.append(status)
     return list(found.values()), statuses
 
@@ -312,7 +321,7 @@ def collect_corroboration(issues, pool, source_list, config, sector, start, end,
                 publisher = next((s for s in other_sources if domain_allowed(entry['source_url'], s['domains'])), None)
                 if not publisher or not domain_allowed(entry['url'], ['news.google.com', *publisher['domains']]):
                     continue
-                if sector not in relevant_sectors(entry['title'], '', publisher, config):
+                if sector not in candidate_sectors(entry['title'], '', publisher, config):
                     continue
                 a = Article(digest(entry['url']), publisher['id'], publisher['name'], publisher['region'], publisher['kind'],
                             entry['title'], entry['url'], entry['published'].isoformat(), '', 'headline', [sector])
@@ -505,13 +514,44 @@ class Gemini:
                 'Travel/leisure concerns commercial demand, supply, tourism, bookings and earnings; exclude leader/diplomatic travel or special flights without a concrete commercial industry change.')
         data = {'task': task, 'sectors': {s: {'name': config['sectors'][s]['name'], 'scope': config['sectors'][s]['scope']} for s in sectors},
                 'max_issues': max_issues, 'per_sector': config['max_issues_per_sector'], 'schema': schema}
+        contextual = config.get('screening_mode') == 'contextual'
+        if contextual:
+            data['target_per_sector'] = [config.get('target_min_issues_per_sector', 3), config['max_issues_per_sector']]
+            data['task'] += (
+                ' CONTEXTUAL SCREENING: inputs are broad publisher feeds and company/industry/policy discovery, NOT preclassified news. '
+                'Decide relevance from the actual business activity and event in the supplied title/text. Routing sectors and search lanes are hints, NOT proof. '
+                'Review all sectors independently; aim for 3-5 DISTINCT substantive updates in EACH, including incremental industry developments, '
+                'not only exceptional headlines. Do not stop after finding one issue. Do not combine unrelated events. '
+                'Importance: 1=promotion/noise, 2=useful concrete business/industry update, 3=material, 4=major, 5=structural. '
+                'Company names and ambiguous words NEVER establish relevance: circulating Bitcoin supply is NOT merchandise distribution/retail; '
+                'retail investor trading is NOT retail sales; food packaging is NOT semiconductor packaging; AI transformers are NOT electrical equipment. '
+                'Exclude crypto/stock-price-only news unless the actual event changes the sector business itself, with explicit source evidence. '
+                'Power includes generation/transmission investments, utility regulation, permitting reform, interconnection, cost allocation, '
+                'electricity rate design and federal/state legislation, even when no transformer supplier is named. '
+                'For each selected event provide scope_quote: an EXACT 12-200 character substring from a cited source establishing the actual subject. '
+                'event_type is company|industry|demand|policy. policy_stage is not_policy for non-policy events; otherwise '
+                'proposal|committee|one_chamber|both_chambers|enacted|effective|regulatory_proposal|regulatory_final|court|unclear. '
+                'A proposal, committee action, single-chamber vote, enactment and effective date are different. '
+                'Do not turn an RSS publication/update timestamp into a legislative action date. Do not infer passage from a bill title or agenda. '
+                'Use unclear when the exact stage is not supported; mention uncertainty in the summary. '
+                'Return one sector_reviews entry per sector with relevant_ids of actually relevant supplied candidates and reason '
+                'target_met|few_relevant|duplicate_events|insufficient_evidence|no_material_update. These are review judgements, not proof of complete market coverage. '
+                'Never pad the target with unrelated news, duplicate events or older stories. Use 1-2 concise Korean summary sentences per issue.')
+            schema['issues'][0].update(scope_quote='EXACT source substring establishing business subject',
+                                       event_type='company|industry|demand|policy', policy_stage='not_policy or supported policy stage')
+            schema['sector_reviews'] = [{'sector': 'allowed sector', 'relevant_ids': ['actually relevant supplied ID'],
+                                         'reason': 'target_met|few_relevant|duplicate_events|insufficient_evidence|no_material_update'}]
         if drafts is not None:
             data['task'] += (' This is the SECOND-PASS AUDIT. Correct or reject drafts using supplied evidence ONLY. '
                              'Compare newly supplied counterparts to the SAME event; retain a draft anchor article. '
                              'Preserve sector IDs; do not create new events. Remove unsupported/mistranslated claims. '
                              'An empty result is allowed if every draft fails scrutiny.')
             data['drafts'] = [{'sector': i['sector'], 'title_ko': i['title'], 'summary_ko': i['summary'],
-                              'importance': i['importance'], 'comparison': i['comparison'], 'evidence': i['evidence']} for i in drafts]
+                              'importance': i['importance'], 'comparison': i['comparison'], 'evidence': i['evidence'],
+                              **({k: i[k] for k in ('scope_quote', 'event_type', 'policy_stage')} if contextual else {})} for i in drafts]
+            if contextual:
+                data['task'] += (' Independently check every draft sector against its business subject; do not trust first-pass classification. '
+                                 'Reject lexical false positives even if every numeric quote is accurate. Confirm policy stage against the cited wording.')
         if rejected_drafts:
             data['rejected_drafts'] = rejected_drafts
             schema['issues'][0]['repair_ref'] = 'For a corrected rejected draft ONLY, copy its repair-N ref; otherwise omit'
@@ -528,6 +568,10 @@ class Gemini:
                 'Use reason=corrected only with action=corrected; for discarded select one of the other reason codes. '
                 'No invented article IDs, quotes, facts or unrelated replacement events. The final validator runs again.')
         articles = list({a.id: a for a in articles}.values())
+        if contextual:
+            data['source_catalog'] = {a.source_id: {'name': a.source_name, 'region': a.region, 'kind': a.kind} for a in articles}
+            data['task'] += (' Article source values reference source_catalog. When an article omits sectors, all supplied sectors are eligible '
+                             'for content-based review; eligibility is not a classification. Classify by the business event, not by publisher name.')
         # Long URLs never enter the prompt. Keep every chosen sector, shorten excerpts together.
         for excerpt_limit in (1000, 750, 500, 300, 160, 0):
             data['articles'] = []
@@ -535,24 +579,45 @@ class Gemini:
                 snippet = a.text[:excerpt_limit]
                 if drafts is not None:
                     quotes = [e['quote'] for i in drafts for e in i['evidence'] if e['article_id'] == a.id]
+                    quotes += [i['scope_quote'] for i in drafts if i.get('scope_quote') and a.id in i['article_ids']]
                     for quote in quotes:
-                        if quote not in snippet and quote in a.text:
+                        if quote not in (a.title[:240] + ' ' + snippet) and quote in (a.title + ' ' + a.text):
                             snippet += '\n' + quote
-                data['articles'].append({'id': a.id, 'source': a.source_name, 'region': a.region, 'kind': a.kind,
-                                         'title': a.title[:300], 'text': snippet, 'scope': a.evidence_scope,
-                                         'sectors': [s for s in a.sectors if s in sectors]})
+                eligible = [s for s in a.sectors if s in sectors]
+                if contextual:
+                    row = {'id': a.id, 'source': a.source_id, 'title': a.title[:240],
+                           'text': snippet, 'scope': a.evidence_scope}
+                    if set(eligible) != set(sectors):
+                        row['sectors'] = eligible
+                else:
+                    row = {'id': a.id, 'source': a.source_name, 'region': a.region, 'kind': a.kind,
+                           'title': a.title[:300], 'text': snippet, 'scope': a.evidence_scope, 'sectors': eligible}
+                data['articles'].append(row)
             prompt = json.dumps(data, ensure_ascii=False)
             if len(prompt) <= config.get('max_prompt_chars', 62000):
                 break
         else:
             raise ServiceError('입력 예산 초과: 기사 수 또는 요약 길이를 줄여야 합니다')
-        result = self.ask(prompt, response_schema=group_schema(sectors, max_issues, rejected_drafts))
+        result = self.ask(prompt, response_schema=group_schema(sectors, max_issues, rejected_drafts, contextual=contextual))
         if (not isinstance(result.get('issues'), list) or not isinstance(result.get('reviewed_sectors'), list)
                 or any(not isinstance(s, str) for s in result['reviewed_sectors'])
                 or len(result['reviewed_sectors']) != len(sectors)
                 or set(result['reviewed_sectors']) != set(sectors)
                 or any(not isinstance(i, dict) or i.get('sector') not in sectors for i in result['issues'])):
             raise ServiceError('분야별 AI 결과 형식 오류 또는 검토 누락')
+        if contextual:
+            reviews = result.get('sector_reviews')
+            lookup = {a.id: a for a in articles}
+            if not isinstance(reviews, list) or len(reviews) != len(sectors):
+                raise ServiceError('부문별 내용 검토 결과 누락')
+            seen_sectors = set()
+            for row in reviews:
+                if (not isinstance(row, dict) or not isinstance(row.get('sector'), str) or row['sector'] not in sectors
+                        or row['sector'] in seen_sectors or not isinstance(row.get('relevant_ids'), list)
+                        or row.get('reason') not in ('target_met', 'few_relevant', 'duplicate_events', 'insufficient_evidence', 'no_material_update')
+                        or any(not isinstance(i, str) or i not in lookup or row['sector'] not in lookup[i].sectors for i in row['relevant_ids'])):
+                    raise ServiceError('부문별 내용 검토 결과 형식 오류')
+                seen_sectors.add(row['sector'])
         if not rejected_drafts and any(i.get('repair_ref') for i in result['issues']):
             raise ServiceError('등록되지 않은 초안 수정 식별자')
         if rejected_drafts:

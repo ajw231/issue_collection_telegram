@@ -158,7 +158,7 @@ def parse_response(result):
     return data, info, False
 
 
-def group_schema(sectors, max_issues, rejected_drafts=None):
+def group_schema(sectors, max_issues, rejected_drafts=None, contextual=False):
     """Supported JSON Schema subset; factual verification remains in core.py."""
     def obj(properties, required=None):
         return {'type': 'object', 'properties': properties,
@@ -183,6 +183,15 @@ def group_schema(sectors, max_issues, rejected_drafts=None):
                              'minItems': len(sectors), 'maxItems': len(sectors)},
         'issues': {'type': 'array', 'items': issue, 'maxItems': max_issues},
     })
+    if contextual:
+        for name in ('scope_quote', 'event_type', 'policy_stage'):
+            issue['properties'][name] = {'type': 'string'}
+            issue['required'].append(name)
+        result['properties']['sector_reviews'] = {'type': 'array', 'items': obj({
+            'sector': {'type': 'string'}, 'relevant_ids': {'type': 'array', 'items': {'type': 'string'}},
+            'reason': {'type': 'string'},
+        })}
+        result['required'].append('sector_reviews')
     if rejected_drafts:
         refs = [d['ref'] for d in rejected_drafts]
         issue['properties']['repair_ref'] = enum(refs)  # Optional on ordinary accepted drafts.

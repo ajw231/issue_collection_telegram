@@ -13,7 +13,8 @@ from briefing.__main__ import Journal, build, main, send_once
 from briefing.services import ApiHttpError, Gemini, Http, ServiceError, collect, discover_sectors
 
 ROOT = Path(__file__).resolve().parent.parent
-CONFIG = json.loads((ROOT / 'config.json').read_text(encoding='utf-8'))
+# Preserve coverage of the earlier pipeline alongside test_contextual's v6 tests.
+CONFIG = json.loads((ROOT / 'tests/fixtures/industry_v5_config.json').read_text(encoding='utf-8'))
 SOURCES = json.loads((ROOT / 'sources.json').read_text(encoding='utf-8'))
 TEMP = ROOT / '.local-state'
 TEMP.mkdir(exist_ok=True)

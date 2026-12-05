@@ -72,7 +72,8 @@ class ResponseTests(unittest.TestCase):
         self.assertNotIn('PRIVATE', json.dumps(info))
 
     def test_structured_schema_is_sent_on_group_calls(self):
-        raw = {'reviewed_sectors': ['beauty', 'food'], 'issues': []}
+        raw = {'reviewed_sectors': ['beauty', 'food'], 'issues': [],
+               'sector_reviews': [{'sector': s, 'relevant_ids': [], 'reason': 'few_relevant'} for s in ('beauty', 'food')]}
         http = Mock()
         http.json.return_value = response(json.dumps(raw))
         with patch.dict(os.environ, {'GEMINI_API_KEY': 'test-key'}), patch('sys.stdout', new_callable=io.StringIO):
@@ -80,9 +81,9 @@ class ResponseTests(unittest.TestCase):
         generation = http.json.call_args.args[2]['generationConfig']
         schema = generation['responseJsonSchema']
         self.assertEqual(generation['responseMimeType'], 'application/json')
-        self.assertEqual(generation['maxOutputTokens'], 8000)
+        self.assertEqual(generation['maxOutputTokens'], CONFIG['max_output_tokens'])
         self.assertEqual(schema['properties']['issues']['items']['properties']['sector']['type'], 'string')
-        self.assertEqual(schema['required'], ['reviewed_sectors', 'issues'])
+        self.assertEqual(schema['required'], ['reviewed_sectors', 'issues', 'sector_reviews'])
         self.assertNotIn('responseSchema', generation)
         self.assertNotIn('tools', http.json.call_args.args[2])
 

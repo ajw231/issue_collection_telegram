@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from .core import KST, choose_candidates, digest, diversify_issues, render_messages, validate_issues, window_for
+from .core import KST, choose_candidates, choose_review_candidates, digest, diversify_issues, render_messages, validate_issues, window_for
 from .pipeline import build_groups
 from .services import DeliveryUncertain, Gemini, Http, ServiceError, Telegram, collect, collect_corroboration, enrich
 
@@ -115,7 +115,7 @@ def build(config, sources, now, http, journal):
     selected = {}
     primary_sources = {s['id'] for s in sources if not s.get('supplemental')}
     for sector in config["sectors"]:
-        for article in choose_candidates(pool, sector, config["max_candidates_per_sector"], primary_sources):
+        for article in choose_review_candidates(pool, sector, config, primary_sources):
             selected[article.url] = article
     print(f"기간 내 후보 {len(pool)}건, 본문 확인 대상 {len(selected)}건", flush=True)
     articles = enrich(list(selected.values()), sources, config, http)
@@ -213,7 +213,7 @@ def main(argv=None):
     parser.add_argument("mode", choices=["pair", "check", "sources", "preview", "send", "scheduled", "retry_failed", "retry_ai", "retry_consumer"])
     parser.add_argument("--state", default=".state/sent.json")
     args = parser.parse_args(argv)
-    print("실행 버전: telegram-industry-v5.4", flush=True)
+    print("실행 버전: telegram-industry-v6.0", flush=True)
     config = read_json(ROOT / "config.json")
     sources = read_json(ROOT / "sources.json")
     repair_sector = {'retry_ai': 'ai', 'retry_consumer': 'consumer'}.get(args.mode)

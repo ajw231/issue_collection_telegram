@@ -1,5 +1,5 @@
 """Sector-isolated selection with two bounded model passes per broad group."""
-from .core import choose_candidates, diversify_issues, validate_issues
+from .core import choose_review_candidates, diversify_issues, validate_issues
 from .services import ServiceError, collect_corroboration, enrich
 
 
@@ -33,7 +33,7 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
     chosen = {}
     primary_sources = {s['id'] for s in sources if not s.get('supplemental')}
     for sector, details in config['sectors'].items():
-        chosen[sector] = choose_candidates(articles, sector, config['max_candidates_per_sector'], primary_sources)
+        chosen[sector] = choose_review_candidates(articles, sector, config, primary_sources)
         counts = {}
         for a in chosen[sector]:
             row = counts.setdefault(a.source_name, {'region': a.region, 'candidates': 0})
@@ -57,6 +57,8 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
         try:
             print(group_details['name'] + ' 부문별 선정·요약 중...', flush=True)
             raw = model.group_request(selected, sectors, config, maximum)
+            for review in raw.get('sector_reviews', []):
+                report.setdefault('semantic_reviews', {}).setdefault(review['sector'], {})['selection'] = review
             drafts, pending, unresolved_sectors = [], [], set()
             for sector in sectors:
                 rows = [i for i in raw['issues'] if i['sector'] == sector]
@@ -71,7 +73,7 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                     problems = [d['reason'] for d in report['validation_rejections'][before:]]
                     for d in report['validation_rejections'][before:]:
                         d['issue_index'] = index
-                    if any(p in {'여행업과 무관한 정치행사 이동', '금융소비자 이슈 제외', '소비재 범위 밖 이슈'} for p in problems):
+                    if any(p in {'여행업과 무관한 정치행사 이동', '금융소비자 이슈 제외', '소비재 범위 밖 이슈', '소비재와 무관한 가상자산 시황'} for p in problems):
                         report.setdefault('filtered_issues', []).append({'sector': sector, 'stage': 'selection', 'reason': 'out_of_scope'})
                         continue
                     if len(pending) >= maximum:
@@ -107,6 +109,8 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
             if pending:
                 print(f'1차 검증 탈락 초안 {len(pending)}건도 같은 검수 호출에서 재검토합니다.', flush=True)
             audited_raw = model.group_request(list(review.values()), sectors, config, maximum, drafts=drafts, rejected_drafts=pending)
+            for sector_review in audited_raw.get('sector_reviews', []):
+                report.setdefault('semantic_reviews', {}).setdefault(sector_review['sector'], {})['audit'] = sector_review
             pending_lookup = {d['ref']: d for d in pending}
             resolutions = {d['ref']: d for d in audited_raw.get('repair_resolutions', [])}
             repaired_refs = set()
@@ -184,4 +188,18 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
         if issues and '해외' not in regions and any(a.region == '해외' for a in chosen[sector]):
             warnings.append('해외 후보를 검토했지만 이번 선정 결과에는 포함되지 않았습니다.')
         report['quality_warnings'][sector] = warnings
+        if config.get('screening_mode') == 'contextual':
+            minimum = config.get('target_min_issues_per_sector', 3)
+            progress = report['sector_progress'][sector]
+            report.setdefault('coverage_targets', {})[sector] = {
+                'target_min': minimum, 'target_max': config['max_issues_per_sector'],
+                'selected': len(issues), 'shortfall': max(0, minimum - len(issues)),
+                'routed_candidates': progress['collected'], 'review_candidates': progress['reviewed'],
+                'discovery_lanes': {lane: sum(lane in a.discovery.get(sector, []) for a in chosen[sector])
+                                    for lane in ('official', 'policy', 'company', 'industry', 'feed')},
+                'reason': ('processing_failed' if sector in report['sector_errors'] else
+                           'candidate_shortage' if progress['reviewed'] < minimum else
+                           'validation_filtered' if any(d['sector'] == sector for d in report.get('validation_rejections', [])) else
+                           'deduplicated' if progress['duplicates_removed'] else
+                           'selected_below_target' if len(issues) < minimum else 'target_met')}
     return report
