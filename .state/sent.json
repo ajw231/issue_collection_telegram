@@ -105,6 +105,21 @@
         "sent"
       ],
       "failed_sectors": []
+    },
+    "2026-12-07T07:00:half_day": {
+      "status": "in_progress",
+      "hashes": [
+        "db76cd2c5de8502d4dd97a94",
+        "c68cafc6c24f69e676c51776",
+        "b90ea8bd2b4f246b79653252",
+        "5f5ec4ce49c0b9991720f155"
+      ],
+      "parts": [
+        "ready",
+        "ready",
+        "ready",
+        "ready"
+      ]
     }
   },
   "articles": {
