@@ -149,6 +149,27 @@
       "failed_sectors": [
         "batteries"
       ]
+    },
+    "2026-12-08T07:00:half_day": {
+      "status": "in_progress",
+      "hashes": [
+        "6b5c1ea7c61905f2e0dfe68b",
+        "729498128c454f68a49eead9",
+        "ff4c0f64ff29be67f462e6d2",
+        "d6903bd97e674d9215cfa649",
+        "a1a18c4873219de85ae0291c",
+        "1b5503f56e1aaed077a47333",
+        "006de6edd31fa6dd8e31abbf"
+      ],
+      "parts": [
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready"
+      ]
     }
   },
   "articles": {
