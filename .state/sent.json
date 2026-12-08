@@ -199,6 +199,23 @@
         "food",
         "travel"
       ]
+    },
+    "2026-12-09T07:00:half_day": {
+      "status": "in_progress",
+      "hashes": [
+        "663d2968b7f178b106f6ef96",
+        "dbc04885a12e74e282abea68",
+        "ee64d1e328f8160d1a984220",
+        "173df4c4d9387c80c6fa5900",
+        "bbbee53d6862b734d4d84ba8"
+      ],
+      "parts": [
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready"
+      ]
     }
   },
   "articles": {
