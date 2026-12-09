@@ -246,6 +246,31 @@
         "ready",
         "ready"
       ]
+    },
+    "2026-12-10T07:00:half_day": {
+      "status": "in_progress",
+      "hashes": [
+        "c267683ddb659a16648c0cc1",
+        "5fd43d7a7b98da1372ec1360",
+        "89ecb0651a9cfc220d0a7dab",
+        "b17f6b6996777288834ef705",
+        "97da888f38629e64f2a1346c",
+        "de94407a57d41cedbffd5cc9",
+        "0c024c8ed5aee9f3a7fcf6f0",
+        "2bf50930db130728615e9401",
+        "bf274a1c663adcfa02a52e8c"
+      ],
+      "parts": [
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready"
+      ]
     }
   },
   "articles": {
