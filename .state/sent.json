@@ -219,6 +219,33 @@
       "failed_sectors": [
         "ai_cloud"
       ]
+    },
+    "2026-12-09T19:00:half_day": {
+      "status": "in_progress",
+      "hashes": [
+        "b3bdfe03819c22cb8e2241f4",
+        "2e55fa2899cc01a04658ab08",
+        "eee72006382fb1d75d812262",
+        "ec988d2fd2628dedaef1263b",
+        "1c9c3288b7b0743c59dd463f",
+        "7e61a4ebeb1d78078836e571",
+        "e31f8f2f3e8ef925bc45ade0",
+        "c9c6f8bc7e24186254bcf559",
+        "016b81f85595f3f2ff9c2eca",
+        "3470769e5b7396c791827f2a"
+      ],
+      "parts": [
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready"
+      ]
     }
   },
   "articles": {
