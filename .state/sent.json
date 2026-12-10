@@ -306,6 +306,35 @@
         "batteries",
         "food"
       ]
+    },
+    "2026-12-11T07:00:half_day": {
+      "status": "in_progress",
+      "hashes": [
+        "128d2d63abd0a6bac84f65c1",
+        "fc3ad983c37ace5b402d30c7",
+        "8f58b7e0265f86ab3a7d4f5d",
+        "cf3d9f60576e0aa3b8676e1e",
+        "4fea8427a2af9b6d560fe3f8",
+        "342e7958a0563cff9c911875",
+        "10f169ca4555ba2b544d5b76",
+        "4cdb23d9b8294b57d34bd663",
+        "fb381e51c64d9615bd661e45",
+        "3b62fc8f247cac7f549df506",
+        "a376ef674499518c42a709ba"
+      ],
+      "parts": [
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready"
+      ]
     }
   },
   "articles": {
