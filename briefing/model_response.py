@@ -170,11 +170,12 @@ def group_schema(sectors, max_issues, rejected_drafts=None, contextual=False):
     issue = obj({
         'sector': enum(sectors), 'title_ko': {'type': 'string'},
         'summary_ko': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1, 'maxItems': 3},
-        'importance': {'type': 'integer', 'minimum': 3, 'maximum': 5},
+        'importance': {'type': 'integer', 'minimum': 2 if contextual else 3, 'maximum': 5},
         'comparison': enum(['single', 'same_fact', 'related', 'conflict']),
         'evidence': {'type': 'array', 'minItems': 1, 'maxItems': 6, 'items': obj({
             'article_id': {'type': 'string'},
-            'quote': {'type': 'string', 'description': 'Exact supplied source substring, 12-200 characters'},
+            'quote': {'type': 'string', 'description': ('Supplied passage label or exact source substring' if contextual
+                                                       else 'Exact supplied source substring, 12-200 characters')},
             'origin_group': {'type': 'string'},
         })},
     })

@@ -63,7 +63,13 @@
     ],
     "feeds": [],
     "discovery_query": "(site:thelec.kr) when:2d",
-    "language": "ko"
+    "language": "ko",
+    "focus_sectors": [
+      "ai_cloud",
+      "memory",
+      "compute_foundry",
+      "components"
+    ]
   },
   {
     "id": "hankyung",
@@ -196,7 +202,12 @@
       "https://www.retaildive.com/feeds/news/"
     ],
     "discovery_query": "(site:retaildive.com) when:2d",
-    "language": "en"
+    "language": "en",
+    "focus_sectors": [
+      "beauty",
+      "food",
+      "retail"
+    ]
   },
   {
     "id": "cosmeticsdesign",
@@ -213,7 +224,10 @@
     ],
     "feeds": [],
     "discovery_query": "(site:cosmeticsdesign.com OR site:cosmeticsdesign-asia.com) when:2d",
-    "language": "en"
+    "language": "en",
+    "focus_sectors": [
+      "beauty"
+    ]
   },
   {
     "id": "foodnavigator",
@@ -230,7 +244,10 @@
     ],
     "feeds": [],
     "discovery_query": "(site:foodnavigator.com OR site:foodnavigator-asia.com) when:2d",
-    "language": "en"
+    "language": "en",
+    "focus_sectors": [
+      "food"
+    ]
   },
   {
     "id": "skift",
@@ -247,7 +264,10 @@
       "https://skift.com/feed/"
     ],
     "discovery_query": "(site:skift.com) when:2d",
-    "language": "en"
+    "language": "en",
+    "focus_sectors": [
+      "travel"
+    ]
   },
   {
     "id": "openai_official",
@@ -264,7 +284,10 @@
     "feeds": [
       "https://openai.com/news/rss.xml"
     ],
-    "language": "en"
+    "language": "en",
+    "focus_sectors": [
+      "ai_cloud"
+    ]
   },
   {
     "id": "nvidia_official",
@@ -282,7 +305,11 @@
     "feeds": [
       "https://blogs.nvidia.com/feed/"
     ],
-    "language": "en"
+    "language": "en",
+    "focus_sectors": [
+      "ai_cloud",
+      "compute_foundry"
+    ]
   },
   {
     "id": "aws_official",
@@ -299,7 +326,10 @@
     "feeds": [
       "https://aws.amazon.com/blogs/aws/feed/"
     ],
-    "language": "en"
+    "language": "en",
+    "focus_sectors": [
+      "ai_cloud"
+    ]
   },
   {
     "id": "eetimes",
@@ -316,7 +346,12 @@
     ],
     "feeds": [],
     "discovery_query": "site:eetimes.com when:2d",
-    "language": "en"
+    "language": "en",
+    "focus_sectors": [
+      "memory",
+      "compute_foundry",
+      "components"
+    ]
   },
   {
     "id": "utilitydive",
@@ -332,7 +367,11 @@
     ],
     "feeds": [],
     "discovery_query": "site:utilitydive.com when:2d",
-    "language": "en"
+    "language": "en",
+    "focus_sectors": [
+      "power",
+      "batteries"
+    ]
   },
   {
     "id": "us_doe",
@@ -369,7 +408,11 @@
     "feeds": [],
     "discovery_query": "site:ferc.gov (transmission OR interconnection OR electricity OR reliability OR tariff) when:2d",
     "language": "en",
-    "supplemental": true
+    "supplemental": true,
+    "focus_sectors": [
+      "power",
+      "batteries"
+    ]
   },
   {
     "id": "us_congress",

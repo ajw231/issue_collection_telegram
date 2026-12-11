@@ -12,6 +12,7 @@
   "min_importance": 2,
   "article_char_limit": 6500,
   "max_model_calls": 4,
+  "audit_recovery_groups": 2,
   "max_prompt_chars": 140000,
   "max_output_tokens": 24000,
   "request_timeout_seconds": 18,
@@ -561,7 +562,11 @@
           "효성중공업",
           "현대일렉트릭",
           "LS일렉트릭",
-          "가스터빈"
+          "가스터빈",
+          "송전",
+          "전력요금",
+          "전력시장",
+          "계통접속"
         ],
         "en": [
           "transformer",
@@ -571,7 +576,12 @@
           "Hyosung",
           "Hyundai Electric",
           "Siemens Energy",
-          "Eaton"
+          "Eaton",
+          "transmission",
+          "electric grid",
+          "utility regulation",
+          "FERC",
+          "electricity"
         ]
       },
       "icon": "🔌",

@@ -104,6 +104,36 @@ class ContextualTests(unittest.TestCase):
         self.assertEqual({lane for a in chosen for lane in a.discovery['power']}, {'official', 'policy', 'company', 'industry', 'feed'})
         self.assertEqual({a.region for a in chosen}, {'국내', '해외'})
 
+    def test_official_notices_do_not_displace_sector_news(self):
+        notices = [article('power', n, title='Routine congressional notice', source='congress', lane='official')
+                   for n in range(40)]
+        for a in notices:
+            a.kind, a.text = 'official', ''
+        policy = [article('power', 100 + n, lane='policy') for n in range(3)]
+        picked = choose_review_candidates(notices + policy, 'power', CONFIG)
+        self.assertEqual(len(picked), 5)
+        self.assertTrue(all(a in picked for a in policy))
+
+    def test_empty_policy_search_broadens_and_keeps_time_and_source_checks(self):
+        from urllib.parse import parse_qs, urlsplit
+        source = next(s for s in SOURCES if s['id'] == 'reuters')
+        config = {**CONFIG, 'sectors': {'power': CONFIG['sectors']['power']}}
+        def fetch(url, domains):
+            query = parse_qs(urlsplit(url).query)['q'][0]
+            items = ''
+            if 'bill OR permit' in query:
+                for name, day, host in [('new', '05', 'reuters.com'), ('old', '04', 'reuters.com'), ('other', '05', 'example.com')]:
+                    items += (f'<item><title>Committee vote {name}</title><link>https://news.google.com/{name}</link>'
+                              f'<pubDate>2026-12-{day}T11:00:00+09:00</pubDate><source url="https://{host}">X</source></item>')
+            return ('<rss><channel>' + items + '</channel></rss>').encode(), '', 'utf-8'
+        http = Mock()
+        http.fetch.side_effect = fetch
+        rows, statuses = discover_sectors([source], config, NOW - timedelta(hours=12), NOW, http)
+        self.assertEqual([a.title for a in rows], ['Committee vote new'])
+        policy = next(x for x in statuses if x['lane'] == 'policy')
+        self.assertTrue(policy['expanded_search'])
+        self.assertEqual((policy['usable'], http.fetch.call_count), (1, 5))
+
     def test_duplicate_urls_keep_both_discovery_paths(self):
         a, b = article('power', lane='feed'), article('power', lane='policy')
         merge_candidate(a, b)
@@ -173,6 +203,19 @@ class ContextualTests(unittest.TestCase):
             prompt = json.loads(call.args[2]['contents'][0]['parts'][0]['text'])
             self.assertEqual(prompt['target_per_sector'], [3, 5])
             self.assertIn('CONTEXTUAL SCREENING', prompt['task'])
+
+    def test_unused_first_pass_candidates_are_checked_in_the_same_audit(self):
+        rows = [article('power', n) for n in range(4)]
+        first = result(['power'], rows[:1])
+        first['sector_reviews'][0]['relevant_ids'] = [a.id for a in rows[:3]]
+        final = result(['power'], rows)
+        report, http = self.run_build(rows, [first, final])
+        self.assertEqual(len(report['issues']), 3)
+        self.assertEqual(report['model_calls'], 2)
+        audit = json.loads(http.json.call_args_list[1].args[2]['contents'][0]['parts'][0]['text'])
+        self.assertEqual(audit['first_pass_reserve_ids'], {'power': [rows[1].id, rows[2].id]})
+        self.assertIn('입력 기사 4 · AI 관련 판정 3 · 초안 1 · 선정 3건', render_messages(report, CONFIG)[0])
+        self.assertFalse(any(rows[3].id in i['article_ids'] for i in report['issues']))
 
     def test_no_fabrication_or_old_news_to_fill_shortfall(self):
         rows = [article('power')]

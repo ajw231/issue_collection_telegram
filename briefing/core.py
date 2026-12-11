@@ -7,6 +7,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from itertools import zip_longest
 from html.parser import HTMLParser
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 import xml.etree.ElementTree as ET
@@ -323,23 +324,54 @@ def choose_review_candidates(articles, sector, config, primary_sources=None):
     if config.get('screening_mode') != 'contextual':
         return choose_candidates(articles, sector, limit, primary_sources)
     eligible = [a for a in articles if sector in a.sectors]
-    lanes = ('official', 'policy', 'company', 'industry', 'feed')
-    queues = {}
-    for lane in lanes:
-        rows = [a for a in eligible if lane in a.discovery.get(sector, []) or
-                (lane == 'official' and a.kind == 'official') or
-                (lane == 'feed' and not a.discovery.get(sector))]
-        queues[lane] = choose_candidates(rows, sector, len(rows), primary_sources)
-    selected, seen = [], set()
-    while len(selected) < limit and any(queues.values()):
-        for lane in lanes:
-            while queues[lane] and queues[lane][0].url in seen:
-                queues[lane].pop(0)
-            if queues[lane] and len(selected) < limit:
-                article = queues[lane].pop(0)
-                selected.append(article)
+    details = config['sectors'][sector]
+    terms = [*details.get('companies', []), *details.get('keywords', [])]
+    buckets = {lane: [] for lane in ('policy', 'industry', 'company', 'specialist', 'context')}
+    background = []
+    for article in eligible:
+        lanes = article.discovery.get(sector, [])
+        matched = [lane for lane in buckets if lane in lanes]
+        if not matched:
+            excerpt = article.title + ' ' + article.text[:600]
+            if any(keyword_matches(term, excerpt) for term in terms):
+                matched = ['context']
+        if matched:
+            for lane in matched:
+                buckets[lane].append(article)
+        else:
+            background.append(article)
+
+    queues = [iter(choose_candidates(rows, sector, len(rows), primary_sources)) for rows in buckets.values()]
+    focused, seen = [], set()
+    while queues and len(focused) < limit:
+        remaining = []
+        for queue in queues:
+            article = next((a for a in queue if a.url not in seen), None)
+            if article is not None:
+                focused.append(article)
                 seen.add(article.url)
-    return selected
+                remaining.append(queue)
+        queues = remaining
+    # Leave room for unexpected stories with no retrieval signal. Do not pad a
+    # thin sector with the same general wires and official notices as its peers.
+    slots = min(limit, max(1, limit // 8, limit - len(focused)))
+    exploration, per_source = [], {}
+    queues = []
+    for official in (False, True):
+        group = [a for a in background if (a.kind == 'official') == official]
+        queues.append(choose_candidates(group, sector, len(group), primary_sources))
+    for pair in zip_longest(*queues):
+        for article in pair:
+            if article is None or article.url in seen or per_source.get(article.source_id, 0) >= 2:
+                continue
+            exploration.append(article)
+            per_source[article.source_id] = per_source.get(article.source_id, 0) + 1
+            seen.add(article.url)
+            if len(exploration) == slots:
+                break
+        if len(exploration) == slots:
+            break
+    return focused[:limit - len(exploration)] + exploration
 
 
 def validate_issues(raw, articles, sector, config, diagnostics=None):
@@ -483,7 +515,18 @@ def sector_outcome(report, sector):
         reviewed = sum(x['candidates'] for x in report['input_source_stats'][sector].values())
     prefix = f'검토 {reviewed}건 · ' if reviewed is not None else ''
     if sector in report.get('sector_errors', {}):
-        return prefix + (f'선정 {count}건 · ⚠️ 일부 처리 오류' if count else '⚠️ 처리 오류')
+        reason = report['sector_errors'][sector]
+        label = next((v for k, v in [('연결 확인 실패', '기사 연결 검증 미완료'),
+                                      ('근거 검증 실패', '원문 근거 검증 미완료'),
+                                      ('정보원 수집 실패', '정보원 수집 실패'),
+                                      ('HTTP 503', 'Gemini 일시 장애'), ('HTTP 429', 'Gemini 사용 한도')]
+                      if k in reason), '')
+        return prefix + (f'선정 {count}건 · ⚠️ 일부 처리 오류' if count else '⚠️ 처리 오류') + (f' ({label})' if label else '')
+    review = report.get('semantic_reviews', {}).get(sector, {}).get('selection')
+    if review is not None and reviewed is not None:
+        relevant = len(set(review['relevant_ids']))
+        return (f"입력 기사 {reviewed} · AI 관련 판정 {relevant} · "
+                f"초안 {progress.get('drafts', 0)} · 선정 {count}건")
     if count:
         return prefix + f'선정 {count}건'
     excluded = sum(x['sector'] == sector for x in report.get('filtered_issues', []))
@@ -518,15 +561,20 @@ def render_overview(report, config, failed_core):
         name = (details.get('icon', '') + ' ' + details['name']).strip()
         outcome = sector_outcome(report, sector)
         target = report.get('coverage_targets', {}).get(sector, {})
-        if target.get('shortfall'):
+        if target.get('shortfall') and sector not in report.get('sector_errors', {}):
             explanations = {'processing_failed': '처리 오류', 'candidate_shortage': '후보 부족',
                             'validation_filtered': '근거·범위 검수 제외', 'deduplicated': '중복 제외',
+                            'few_relevant': '관련 기사 부족', 'no_material_update': '신규 사업·정책 변화 미확인',
+                            'duplicate_events': '동일 사건 보도', 'insufficient_evidence': '확인 근거 부족',
                             'selected_below_target': '선정 목표 미달'}
             outcome += ' · 목표 ' + str(target['target_min']) + '~' + str(target['target_max']) + '건 / ' + explanations.get(target['reason'], '목표 미달')
         lines.append(html.escape(name) + ' — ' + html.escape(outcome))
     lines.append('\n미선정·후보 미확보는 해당 산업에 뉴스가 없다는 뜻이 아닙니다.')
     if config.get('screening_mode') == 'contextual':
         lines.append('부문별 3~5건 목표 · 실제 사업·정책 내용으로 선정 · 부족분은 오래된 기사나 무관한 뉴스로 채우지 않습니다.')
+    recovery = report.get('audit_recovery', [])
+    if recovery:
+        lines.append(f"발송 전 추가 검수 · 확인 {sum(r['verified'] for r in recovery)}건 · 제외 {sum(r['discarded'] for r in recovery)}건")
     filtered = report.get('filtered_issues', [])
     if filtered:
         lines.append(f'검수에서 초안 {len(filtered)}건을 제외했습니다. 검증을 통과한 이슈만 제공합니다.')

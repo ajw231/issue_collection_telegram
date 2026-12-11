@@ -14,6 +14,7 @@ from urllib.robotparser import RobotFileParser
 
 from .core import Article, KST, article_text, candidate_sectors, canonical_url, clean, digest, domain_allowed, feed_entries, merge_candidate, origin_for, relevant_sectors, validate_issues
 from .model_response import api_error_diagnostics, basic_schema, group_schema, parse_response
+from .grounding import expand_refs, indexed_text
 
 
 class ServiceError(RuntimeError):
@@ -110,6 +111,12 @@ def discovery_url(source):
     return "https://news.google.com/rss/search?" + urlencode(params)
 
 
+def feed_lanes(source, sectors):
+    focused = source.get('focus_sectors', [])
+    lane = 'official' if source['kind'] == 'official' else 'feed'
+    return {s: ([lane, 'specialist'] if s in focused else [lane]) for s in sectors}
+
+
 def _collect_sequential(source_list, config, start, end, http):
     articles, coverage = {}, []
     for source in source_list:
@@ -132,7 +139,7 @@ def _collect_sequential(source_list, config, start, end, http):
                     scope = "feed_excerpt" if len(row["excerpt"]) >= 80 else "headline"
                     article = Article(digest(row["url"]), source["id"], source["name"], source["region"], source["kind"],
                                       row["title"], row["url"], row["published"].isoformat(), row["excerpt"], scope, sectors,
-                                      discovery={s: ['official' if source['kind'] == 'official' else 'feed'] for s in sectors})
+                                      discovery=feed_lanes(source, sectors))
                     articles.setdefault(row["url"], article)
                     status["usable"] += 1
             except (ServiceError, ValueError, LookupError) as error:
@@ -155,7 +162,7 @@ def _collect_sequential(source_list, config, start, end, http):
                         continue
                     articles.setdefault(row["url"], Article(digest(row["url"]), source["id"], source["name"], source["region"],
                         source["kind"], row["title"], row["url"], row["published"].isoformat(), "", "headline", sectors,
-                        discovery={s: ['official' if source['kind'] == 'official' else 'feed'] for s in sectors}))
+                        discovery=feed_lanes(source, sectors)))
                     status["usable"] += 1
             except Exception:
                 status["errors"].append("보조 기사 목록 수집 실패")
@@ -210,28 +217,42 @@ def discover_sectors(source_list, config, start, end, http):
         # Curated company and product names, never arbitrary feed text, form discovery queries.
         query = '(' + ' OR '.join('"' + term.replace('"', '') + '"' for term in terms) + ') ('
         query += ' OR '.join('site:' + d for d in domains) + ') when:2d'
-        url = discovery_url({'discovery_query': query, 'language': language})
         status = {'sector': sector, 'language': language, 'lane': lane, 'source_ids': [s['id'] for s in publishers],
                   'status': 'failed', 'usable': 0}
         articles = []
-        try:
-            raw, _, _ = client.fetch(url, ['news.google.com'])
-            status['status'] = 'ok'
-            for row in feed_entries(raw):
-                if not start <= row['published'] < end:
-                    continue
-                publisher = next((s for s in publishers if domain_allowed(row['source_url'], s['domains'])), None)
-                if not publisher or not domain_allowed(row['url'], ['news.google.com', *publisher['domains']]):
-                    continue
-                sectors = candidate_sectors(row['title'], '', publisher, config)
-                if sector not in sectors:
-                    continue
-                articles.append(Article(digest(row['url']), publisher['id'], publisher['name'], publisher['region'],
-                                        publisher['kind'], row['title'], row['url'], row['published'].isoformat(), '', 'headline', sectors,
-                                        discovery={sector: [lane, *(['official'] if publisher['kind'] == 'official' else [])]}))
-            status['usable'] = len(articles)
-        except (ServiceError, ValueError, LookupError):
-            pass
+        queries = [query]
+        if config.get('screening_mode') == 'contextual' and lane in ('industry', 'policy'):
+            # Exact expressions such as "transformer lead times" miss other wording.
+            # Try wider sector nouns once, only if this lane found no in-window articles.
+            subject = ' OR '.join('"' + term + '"' for term in details['search_terms'][language])
+            policy = ('법안 OR 인허가 OR 규제 OR 관세' if language == 'ko' else
+                      'bill OR permit OR rule OR tariff OR legislation')
+            filters = ' (' + policy + ')' if lane == 'policy' else ''
+            queries.append('(' + subject + ')' + filters + ' (' + ' OR '.join('site:' + d for d in domains) + ') when:2d')
+        for index, expression in enumerate(queries):
+            url = discovery_url({'discovery_query': expression, 'language': language})
+            status['expanded_search'] = bool(index)
+            try:
+                raw, _, _ = client.fetch(url, ['news.google.com'])
+                rows = feed_entries(raw)
+                status['status'] = 'ok'
+                for row in rows:
+                    if not start <= row['published'] < end:
+                        continue
+                    publisher = next((s for s in publishers if domain_allowed(row['source_url'], s['domains'])), None)
+                    if not publisher or not domain_allowed(row['url'], ['news.google.com', *publisher['domains']]):
+                        continue
+                    sectors = candidate_sectors(row['title'], '', publisher, config)
+                    if sector not in sectors:
+                        continue
+                    articles.append(Article(digest(row['url']), publisher['id'], publisher['name'], publisher['region'],
+                                            publisher['kind'], row['title'], row['url'], row['published'].isoformat(), '', 'headline', sectors,
+                                            discovery={sector: [lane, *(['official'] if publisher['kind'] == 'official' else [])]}))
+            except (ServiceError, ValueError, LookupError):
+                break
+            if articles:
+                break
+        status['usable'] = len(articles)
         return articles, status
     found, statuses = {}, []
     with ThreadPoolExecutor(max_workers=6) as workers:
@@ -341,7 +362,7 @@ Use only supplied evidence. Do not use prior knowledge to invent news, numbers, 
 No investment recommendations, causal speculation, beneficiary lists or your own analysis.
 Facts, company claims, estimates, bill proposals, passed laws, effective laws, capex plans and actual spending are distinct.
 Group duplicate reporting of the SAME event; do not group unrelated news because they name the same company.
-Report important positive AND negative developments. No per-industry quotas, promotional copy, personnel news or stock-price-only news.
+Report important positive AND negative developments. Include each distinct supported business update up to the sector limit. Exclude promotional copy, routine personnel news and stock-price-only news.
 Prioritize demand/supply, sales, earnings, guidance, capacity, capital spending, regulation and measurable adoption/trends.
 Awards, ceremonies and CSR are not material industry developments by themselves. Consumer excludes insurance, pensions and banking disputes.
 Do not favor a publisher just because its full text is longer. Include material domestic AND overseas events when the evidence supports them.
@@ -363,6 +384,7 @@ class Gemini:
         self.usage = []
         self.responses = []
         self.schema_disabled = False
+        self.audit_recoveries = 0
         self.model = os.getenv("GEMINI_MODEL", "").strip() or config["model"]
         if not re.fullmatch(r"gemini-[a-zA-Z0-9.\-]+", self.model):
             raise ServiceError("GEMINI_MODEL 형식 오류")
@@ -381,7 +403,7 @@ class Gemini:
         key = os.getenv("GEMINI_API_KEY", "").strip()
         if not key:
             raise ServiceError("GEMINI_API_KEY Secret이 없습니다")
-        if self.calls >= self.config["max_model_calls"]:
+        if self.calls >= self.config["max_model_calls"] + self.audit_recoveries:
             raise ServiceError("실행당 AI 호출 상한 도달")
         if self.calls:
             time.sleep(15)
@@ -391,10 +413,10 @@ class Gemini:
         if response_schema is not None and not self.schema_disabled:
             generation['responseJsonSchema'] = basic_schema(response_schema)
         # Share two extra attempts across the entire run, not per article or sector.
-        # With four logical calls, at most six HTTP requests are possible.
+        # Four normal calls, at most two targeted audits and two transport/format retries.
         while True:
             self.attempts += 1
-            print(f"Gemini [{self.model}] 요청 {self.attempts}/{self.config['max_model_calls'] + 2}", flush=True)
+            print(f"Gemini [{self.model}] 요청 {self.attempts}/{self.config['max_model_calls'] + 2 + self.audit_recoveries}", flush=True)
             try:
                 result = self.http.json(f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
                     ["generativelanguage.googleapis.com"],
@@ -496,7 +518,13 @@ class Gemini:
         draft_ids = {identifier for item in issues for identifier in item['article_ids']}
         return [item for item in accepted if set(item['article_ids']) & draft_ids]
 
-    def group_request(self, articles, sectors, config, max_issues, drafts=None, rejected_drafts=None):
+    def recover_audit(self, articles, sectors, config, candidates):
+        if self.audit_recoveries >= min(2, config.get('audit_recovery_groups', 0)):
+            raise ServiceError('추가 검수 한도 도달')
+        self.audit_recoveries += 1
+        return self.group_request(articles, sectors, config, len(candidates), drafts=[], rejected_drafts=candidates)
+
+    def group_request(self, articles, sectors, config, max_issues, drafts=None, rejected_drafts=None, reserve_ids=None):
         """One bounded call per group, for selection OR independent second-pass review."""
         schema = {'reviewed_sectors': list(sectors), 'issues': [
             {'sector': 'one allowed sector ID', 'title_ko': '한국어 제목', 'summary_ko': ['확인된 사실'],
@@ -504,7 +532,7 @@ class Gemini:
                  {'article_id': 'supplied ID', 'quote': 'EXACT source substring, 12-200 characters',
                   'origin_group': 'original report or common press release identifier'}]}]}
         task = ('Review EVERY supplied sector and return reviewed_sectors listing all of them, including sectors with no material issue. '
-                'Select at most max_issues in total and at most per_sector per sector. Zero is allowed; never fill quotas. '
+                'Select at most max_issues in total and at most per_sector per sector. Return every qualifying distinct event up to these limits; zero is correct only when none qualify. '
                 'The scope of each sector is independent: memory, power and batteries DO NOT require an AI or data-center link. '
                 'Classify each event into its most specific sector, only once; company-name hits can concern an unrelated business. '
                 'Prioritize new demand/supply, prices, capacity, earnings/guidance, policy and measurable consumption trends. '
@@ -521,7 +549,7 @@ class Gemini:
                 ' CONTEXTUAL SCREENING: inputs are broad publisher feeds and company/industry/policy discovery, NOT preclassified news. '
                 'Decide relevance from the actual business activity and event in the supplied title/text. Routing sectors and search lanes are hints, NOT proof. '
                 'Review all sectors independently; aim for 3-5 DISTINCT substantive updates in EACH, including incremental industry developments, '
-                'not only exceptional headlines. Do not stop after finding one issue. Do not combine unrelated events. '
+                'For each sector, first inventory distinct events about orders, capacity, prices, sales, earnings or policy. Draft each event scoring 2 or more, highest scores first up to per_sector. A single reliable report qualifies. Do not stop after finding one issue. Do not combine unrelated events. '
                 'Importance: 1=promotion/noise, 2=useful concrete business/industry update, 3=material, 4=major, 5=structural. '
                 'Company names and ambiguous words NEVER establish relevance: circulating Bitcoin supply is NOT merchandise distribution/retail; '
                 'retail investor trading is NOT retail sales; food packaging is NOT semiconductor packaging; AI transformers are NOT electrical equipment. '
@@ -544,14 +572,26 @@ class Gemini:
         if drafts is not None:
             data['task'] += (' This is the SECOND-PASS AUDIT. Correct or reject drafts using supplied evidence ONLY. '
                              'Compare newly supplied counterparts to the SAME event; retain a draft anchor article. '
-                             'Preserve sector IDs; do not create new events. Remove unsupported/mistranslated claims. '
+                             'Preserve sector IDs; only return events anchored in the drafts or explicitly listed first-pass reserves. Remove unsupported/mistranslated claims. '
                              'An empty result is allowed if every draft fails scrutiny.')
             data['drafts'] = [{'sector': i['sector'], 'title_ko': i['title'], 'summary_ko': i['summary'],
                               'importance': i['importance'], 'comparison': i['comparison'], 'evidence': i['evidence'],
                               **({k: i[k] for k in ('scope_quote', 'event_type', 'policy_stage')} if contextual else {})} for i in drafts]
             if contextual:
+                data['allowed_audit_anchors'] = {
+                    s: sorted({aid for i in drafts if i['sector'] == s for aid in i['article_ids']}
+                              | set((reserve_ids or {}).get(s, []))) for s in sectors}
+                data['task'] += (' Each ordinary audit issue must cite at least one article ID in allowed_audit_anchors '
+                                 'for that sector. With no listed anchors return no ordinary issue for that sector. '
+                                 'A rejected draft may only be returned with its repair_ref and original anchor if known. ')
                 data['task'] += (' Independently check every draft sector against its business subject; do not trust first-pass classification. '
                                  'Reject lexical false positives even if every numeric quote is accurate. Confirm policy stage against the cited wording.')
+        if reserve_ids:
+            data['first_pass_reserve_ids'] = reserve_ids
+            data['task'] += (' Additional audit anchors are listed by sector in first_pass_reserve_ids. '
+                             'The first pass flagged these articles as relevant. Audit each for a distinct qualifying event '
+                             'missed by the drafts. Include only if it cites its own anchor, passes all evidence and scope checks, '
+                             'and does not duplicate a drafted event. Ignore unsupported reserves.')
         if rejected_drafts:
             data['rejected_drafts'] = rejected_drafts
             schema['issues'][0]['repair_ref'] = 'For a corrected rejected draft ONLY, copy its repair-N ref; otherwise omit'
@@ -569,12 +609,19 @@ class Gemini:
                 'No invented article IDs, quotes, facts or unrelated replacement events. The final validator runs again.')
         articles = list({a.id: a for a in articles}.values())
         if contextual:
+            schema['issues'][0]['evidence'][0]['quote'] = 'supplied @bN or @title for that article, or literal source substring'
+            schema['issues'][0]['scope_quote'] = '@eN for evidence N establishing scope, or exact original substring'
             data['source_catalog'] = {a.source_id: {'name': a.source_name, 'region': a.region, 'kind': a.kind} for a in articles}
+            data['task'] += (' CITATIONS: for evidence.quote prefer the supplied @bN passage label from that same article, '
+                             'or @title for the first 200 characters of its title. Use literal text only for a more precise quote. '
+                             'For scope_quote use @e1 (or @e2 etc.) if that evidence entry also establishes business scope. '
+                             'Never use a pointer to an unrelated passage. All pointers are expanded locally and verified.')
             data['task'] += (' Article source values reference source_catalog. When an article omits sectors, all supplied sectors are eligible '
                              'for content-based review; eligibility is not a classification. Classify by the business event, not by publisher name.')
         # Long URLs never enter the prompt. Keep every chosen sector, shorten excerpts together.
         for excerpt_limit in (1000, 750, 500, 300, 160, 0):
             data['articles'] = []
+            catalog = {}
             for a in articles:
                 snippet = a.text[:excerpt_limit]
                 if drafts is not None:
@@ -585,6 +632,7 @@ class Gemini:
                             snippet += '\n' + quote
                 eligible = [s for s in a.sectors if s in sectors]
                 if contextual:
+                    snippet, catalog[a.id] = indexed_text(a.title[:240], snippet)
                     row = {'id': a.id, 'source': a.source_id, 'title': a.title[:240],
                            'text': snippet, 'scope': a.evidence_scope}
                     if set(eligible) != set(sectors):
@@ -606,6 +654,7 @@ class Gemini:
                 or any(not isinstance(i, dict) or i.get('sector') not in sectors for i in result['issues'])):
             raise ServiceError('분야별 AI 결과 형식 오류 또는 검토 누락')
         if contextual:
+            expand_refs(result['issues'], catalog)
             reviews = result.get('sector_reviews')
             lookup = {a.id: a for a in articles}
             if not isinstance(reviews, list) or len(reviews) != len(sectors):
