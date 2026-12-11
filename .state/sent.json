@@ -337,7 +337,7 @@
       ]
     },
     "2026-12-11T19:00:half_day": {
-      "status": "in_progress",
+      "status": "complete",
       "hashes": [
         "8225b7b38fc857052714cb74",
         "4c68d5058a2fb4896f5f03cb",
@@ -361,6 +361,17 @@
         "sent",
         "sent",
         "sent"
+      ],
+      "failed_sectors": [
+        "ai_cloud",
+        "memory",
+        "compute_foundry",
+        "components",
+        "power",
+        "batteries",
+        "food",
+        "retail",
+        "travel"
       ]
     }
   },
