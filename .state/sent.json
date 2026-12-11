@@ -373,6 +373,31 @@
         "retail",
         "travel"
       ]
+    },
+    "2026-12-12T07:00:half_day": {
+      "status": "in_progress",
+      "hashes": [
+        "ec769a36f439f0a814a67ebb",
+        "f3b7a0bf007383ef56758403",
+        "33ca04a0978981c8d1592d3c",
+        "b2b8b8b2fb7e68b00ade2145",
+        "23a2b5b65ba44cc01d454c38",
+        "1ee6b242c5186ee929d5d7bf",
+        "4ce3603257fe9b74df979c7c",
+        "eef70235f2bd715b710ed3ff",
+        "2ba48cc3195670beace2cbfb"
+      ],
+      "parts": [
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready"
+      ]
     }
   },
   "articles": {
