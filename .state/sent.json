@@ -389,7 +389,7 @@
       ],
       "parts": [
         "sent",
-        "ready",
+        "pending",
         "ready",
         "ready",
         "ready",
