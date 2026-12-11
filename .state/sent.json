@@ -335,6 +335,33 @@
         "pending",
         "ready"
       ]
+    },
+    "2026-12-11T19:00:half_day": {
+      "status": "in_progress",
+      "hashes": [
+        "8225b7b38fc857052714cb74",
+        "4c68d5058a2fb4896f5f03cb",
+        "a7054e82b620e261ee66ed20",
+        "ec258207d18b398002e7043f",
+        "6328648d1800793dc2d6a3f2",
+        "eb8d5058e7b351688c07935f",
+        "36cbe994cff31760b05ecaae",
+        "3ae0589b569c492af492edf4",
+        "97115f2244ef283d6af2cfe5",
+        "573af445238885a1ca46296c"
+      ],
+      "parts": [
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready"
+      ]
     }
   },
   "articles": {
