@@ -21,18 +21,26 @@ def indexed_text(title, snippet):
     return '\n'.join(lines), refs
 
 
-def expand_refs(rows, catalog):
+def expand_refs(rows, catalog, required_passages=None):
     for row in rows:
         evidence = row.get('evidence')
         if not isinstance(evidence, list):
             continue
+        ref = row.get('repair_ref')
+        allowed = (required_passages or {}).get(ref) if isinstance(ref, str) else None
         for item in evidence:
             if not isinstance(item, dict):
                 continue
             article, quote = item.get('article_id'), item.get('quote')
             if isinstance(article, str) and isinstance(quote, str):
-                item['quote'] = catalog.get(article, {}).get(quote, quote)
+                passages = catalog.get(article, {})
+                if allowed is None:
+                    item['quote'] = passages.get(quote, quote)
+                else:
+                    item['quote'] = passages.get(quote, '') if article in allowed else ''
         ref = row.get('scope_quote')
+        if allowed is not None:
+            row['scope_quote'] = ''
         if isinstance(ref, str) and re.fullmatch(r'@e[1-6]', ref):
             pos = int(ref[-1]) - 1
             if pos < len(evidence) and isinstance(evidence[pos], dict):

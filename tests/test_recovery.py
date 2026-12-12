@@ -71,6 +71,54 @@ class RecoveryTests(unittest.TestCase):
                 self.assertEqual('memory' in report['sector_errors'], mode != 'discard')
                 self.assertEqual(report['model_attempts'], 3)
 
+    def test_december_11_three_bad_consumer_quotes_share_a_focused_retry(self):
+        sectors = ['food', 'retail', 'travel']
+        rows = [article(s, n) for n, s in enumerate(sectors)]
+        selection = result(sectors, rows)
+        for row in selection['issues']:
+            row['evidence'][0]['quote'] = 'a paraphrase from the model'
+        audit = copy.deepcopy(selection)
+        audit['repair_resolutions'] = []
+        for i, row in enumerate(audit['issues'], 1):
+            ref = f'repair-{i}'
+            row['repair_ref'] = ref
+            audit['repair_resolutions'].append({'ref': ref, 'action': 'corrected', 'reason': 'corrected'})
+        final = copy.deepcopy(audit)
+        final['issues'][0]['evidence'][0]['quote'] = '@b1'
+        final['issues'][0]['scope_quote'] = '@e1'
+        final['issues'][1]['scope_quote'] = '@e1'
+        final['issues'][1]['evidence'][0]['quote'] = '@b999'
+        final['issues'].pop()
+        final['repair_resolutions'][-1].update(action='discarded', reason='unsupported')
+        industry = result(['memory'], [article('memory')])
+        report, http = self.run_build([article('memory'), *rows], [
+            industry, industry, ServiceError('HTTP 503'), selection, audit, final])
+        self.assertEqual([report[k] for k in ('model_calls', 'model_attempts', 'model_retries')], [5, 6, 1])
+        self.assertCountEqual([i['sector'] for i in report['issues']], ['memory', 'food'])
+        self.assertEqual(set(report['sector_errors']), {'retail'})
+        self.assertEqual({r['sector']: r['outcome'] for r in report['repair_results']},
+                         {'food': 'corrected', 'retail': 'still_invalid', 'travel': 'discarded'})
+        self.assertEqual(report['audit_recovery'][0]['unresolved'], ['retail'])
+        payload = json.loads(http.json.call_args_list[-1].args[2]['contents'][0]['parts'][0]['text'])
+        self.assertEqual({a['id'] for a in payload['articles']}, {a.id for a in rows})
+        self.assertTrue(all(r['passage_labels_required'] for r in payload['rejected_drafts']))
+
+    def test_citation_retry_rejects_cross_article_and_literal_guesses(self):
+        original, other = article('food', 0), article('food', 1)
+        client = Gemini(Http(), CONFIG)
+        candidate = {'ref': 'repair-1', 'sector': 'food', 'known_article_ids': [original.id],
+                     'passage_labels_required': True}
+        for aid, quote, scope in [(other.id, '@b1', '@e1'), (original.id, original.text, '@e1'),
+                                  (original.id, '@b1', '@e5'), (original.id, '@b1', original.text)]:
+            with self.subTest(aid=aid, quote=quote, scope=scope):
+                output = decision('food', [original])
+                output['issues'][0]['evidence'][0].update(article_id=aid, quote=quote)
+                output['issues'][0]['scope_quote'] = scope
+                with patch.object(client, 'ask', return_value=output):
+                    decoded = client.group_request([original, other], ['food'], CONFIG, 1,
+                                                   drafts=[], rejected_drafts=[candidate])
+                self.assertEqual(validate_issues(decoded, [original, other], 'food', CONFIG), ([], 1))
+
     def test_pointer_resolution_is_bound_to_the_cited_article_and_verified(self):
         a = article('batteries')
         raw = result(['batteries'], [a])

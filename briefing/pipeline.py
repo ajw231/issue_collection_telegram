@@ -31,25 +31,37 @@ def source_available(sector, sources, coverage):
                any(q['sector'] == sector and q['status'] == 'ok' for q in row.get('sector_searches', []))) for row in coverage)
 
 
-def recover_unlinked(config, report, model, evidence, candidates, audited, unresolved, conflicts):
-    """An unanchored audit row is a new draft. Require a separate, explicit decision."""
-    if not config.get('audit_recovery_groups') or not candidates:
+def recover_audit_candidates(config, report, model, evidence, candidates, citation_repairs, audited, unresolved, conflicts):
+    """Spend one grouped recovery call on grounded new drafts and attempted citation repairs."""
+    if not config.get('audit_recovery_groups') or not (candidates or citation_repairs):
         return
     batch = []
-    for sector, options in candidates.items():
-        if report['sector_errors'].get(sector) != '검수 결과의 근거 또는 기존 이슈 연결 확인 실패':
+    original_results = {}
+    counts = {}
+    for candidate, outcome in citation_repairs:
+        sector = candidate['sector']
+        if counts.get(sector, 0) >= config['max_issues_per_sector']:
+            conflicts.add(sector)
             continue
-        seen, count = set(), 0
+        ref = f'repair-{len(batch) + 1}'
+        original_results[ref] = outcome
+        batch.append({**candidate, 'ref': ref, 'passage_labels_required': True})
+        counts[sector] = counts.get(sector, 0) + 1
+    for sector, options in candidates.items():
+        seen = {i for r in batch if r['sector'] == sector for i in r['known_article_ids']}
         for issue in options:
             ids = set(issue['article_ids'])
-            if ids & seen or count >= config['max_issues_per_sector']:
+            if ids & seen:
+                continue
+            if counts.get(sector, 0) >= config['max_issues_per_sector']:
+                conflicts.add(sector)
                 continue
             batch.append({'sector': sector, 'ref': 'repair-' + str(len(batch) + 1),
                           'title_ko': issue['title'], 'summary_ko': issue['summary'],
                           'known_article_ids': sorted(ids), 'problems': ['독립 검수 필요: 원문과 산업 범위를 재확인'],
                           'previous_evidence': issue['evidence']})
             seen.update(ids)
-            count += 1
+            counts[sector] = counts.get(sector, 0) + 1
     if not batch:
         return
     sectors = list(dict.fromkeys(r['sector'] for r in batch))
@@ -58,7 +70,7 @@ def recover_unlinked(config, report, model, evidence, candidates, audited, unres
     log = {'sectors': sectors, 'candidates': len(batch), 'verified': 0, 'discarded': 0,
            'unresolved': [], 'status': 'pending'}
     report.setdefault('audit_recovery', []).append(log)
-    print(f'연결 검증 미완료 {len(sectors)}개 부문, 후보 {len(batch)}건만 발송 전 추가 검수', flush=True)
+    print(f'기사 연결·원문 인용 미확인 {len(sectors)}개 부문, 후보 {len(batch)}건만 발송 전 추가 검수', flush=True)
     try:
         raw = model.recover_audit(articles, sectors, config, batch)
     except (ServiceError, ValueError) as error:
@@ -71,6 +83,8 @@ def recover_unlinked(config, report, model, evidence, candidates, audited, unres
             ref = candidate['ref']
             if decisions.get(ref) == 'discarded':
                 log['discarded'] += 1
+                if ref in original_results:
+                    original_results[ref]['outcome'] = 'discarded'
                 report.setdefault('filtered_issues', []).append(
                     {'sector': sector, 'stage': 'recovery', 'repair_ref': ref, 'reason': 'independently_discarded'})
                 continue
@@ -82,6 +96,8 @@ def recover_unlinked(config, report, model, evidence, candidates, audited, unres
                 complete = False
                 continue
             audited.append(accepted[0])
+            if ref in original_results:
+                original_results[ref]['outcome'] = 'corrected'
             report['sector_progress'][sector]['audited'] += 1
             log['verified'] += 1
         if complete:
@@ -208,10 +224,18 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
             repaired_refs = set()
             audited = []
             recovery_candidates = {}
-            conflicts = set()
+            conflicts = set(unresolved_sectors)
+            citation_failures = set()
             for sector in sectors:
                 rows = [i for i in audited_raw['issues'] if i['sector'] == sector]
+                before = len(report.get('validation_rejections', []))
                 accepted, rejected = validate_stage(rows, list(review.values()), sector, config, report, 'audit')
+                for diagnostic in report['validation_rejections'][before:]:
+                    ref = rows[diagnostic['issue_index'] - 1].get('repair_ref')
+                    if ref:
+                        diagnostic['repair_ref'] = ref
+                        if diagnostic['reason'] in {'원문에 없는 근거', '사업 관련성 근거 확인 실패'}:
+                            citation_failures.add(ref)
                 report['rejected'] += rejected
                 anchors = {a for i in drafts if i['sector'] == sector for a in i['article_ids']}
                 anchors.update(reserves.get(sector, []))
@@ -253,6 +277,7 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                         recovery_candidates[sector] = eligible
                 audited.extend(anchored)
                 report['sector_progress'][sector]['audited'] = len(anchored)
+            citation_repairs = []
             for candidate in pending:
                 ref, sector = candidate['ref'], candidate['sector']
                 resolution = resolutions.get(ref, {})
@@ -266,9 +291,15 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                     unresolved_sectors.add(sector)
                     report['sector_errors'][sector] = '탈락 초안 재검토 후에도 근거 검증 실패'
                     outcome = 'still_invalid'
-                report.setdefault('repair_results', []).append({'sector': sector, 'ref': ref, 'outcome': outcome})
-            recover_unlinked(config, report, model, list(review.values()), recovery_candidates,
-                             audited, unresolved_sectors, conflicts)
+                record = {'sector': sector, 'ref': ref, 'outcome': outcome}
+                report.setdefault('repair_results', []).append(record)
+                if outcome == 'still_invalid':
+                    if resolution.get('action') == 'corrected' and ref in citation_failures and candidate['known_article_ids']:
+                        citation_repairs.append((candidate, record))
+                    else:
+                        conflicts.add(sector)
+            recover_audit_candidates(config, report, model, list(review.values()), recovery_candidates,
+                                     citation_repairs, audited, unresolved_sectors, conflicts)
             limited = diversify_issues(audited, maximum)
             for item in audited:
                 if item not in limited:

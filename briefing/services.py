@@ -600,7 +600,7 @@ class Gemini:
             data['task'] += (
                 ' Rejected drafts are UNVERIFIED model output, not evidence. They failed the listed checks. '
                 'Revisit EACH rejected draft using ONLY the supplied articles. If repairable, correct its title/summary/sector evidence '
-                'and use an EXACT supplied article ID and literal quote. Copy its ref into repair_ref on the corrected issue. '
+                'and cite an EXACT supplied article ID and its supporting passage. Copy its ref into repair_ref on the corrected issue. '
                 'Keep its sector and, when known_article_ids is nonempty, cite at least one of those anchor articles. '
                 'If it cannot be verified, is immaterial, out of scope or duplicates another event, discard it explicitly. '
                 'Return exactly one repair_resolutions entry for EVERY rejected draft; never silently omit one. '
@@ -608,6 +608,8 @@ class Gemini:
                 'Use reason=corrected only with action=corrected; for discarded select one of the other reason codes. '
                 'No invented article IDs, quotes, facts or unrelated replacement events. The final validator runs again.')
         articles = list({a.id: a for a in articles}.values())
+        required_passages = {r['ref']: set(r['known_article_ids']) for r in (rejected_drafts or [])
+                             if r.get('passage_labels_required')}
         if contextual:
             schema['issues'][0]['evidence'][0]['quote'] = 'supplied @bN or @title for that article, or literal source substring'
             schema['issues'][0]['scope_quote'] = '@eN for evidence N establishing scope, or exact original substring'
@@ -616,6 +618,11 @@ class Gemini:
                              'or @title for the first 200 characters of its title. Use literal text only for a more precise quote. '
                              'For scope_quote use @e1 (or @e2 etc.) if that evidence entry also establishes business scope. '
                              'Never use a pointer to an unrelated passage. All pointers are expanded locally and verified.')
+            if required_passages:
+                data['task'] += (' For drafts marked passage_labels_required, independently verify the Korean claims against '
+                                 'only the supplied known_article_ids of that draft. evidence.quote MUST be a displayed @bN label '
+                                 'or @title from that article. scope_quote MUST be @eN pointing to the cited evidence that '
+                                 'establishes the sector. Discard the draft explicitly if the available passages do not support it.')
             data['task'] += (' Article source values reference source_catalog. When an article omits sectors, all supplied sectors are eligible '
                              'for content-based review; eligibility is not a classification. Classify by the business event, not by publisher name.')
         # Long URLs never enter the prompt. Keep every chosen sector, shorten excerpts together.
@@ -654,7 +661,7 @@ class Gemini:
                 or any(not isinstance(i, dict) or i.get('sector') not in sectors for i in result['issues'])):
             raise ServiceError('분야별 AI 결과 형식 오류 또는 검토 누락')
         if contextual:
-            expand_refs(result['issues'], catalog)
+            expand_refs(result['issues'], catalog, required_passages)
             reviews = result.get('sector_reviews')
             lookup = {a.id: a for a in articles}
             if not isinstance(reviews, list) or len(reviews) != len(sectors):

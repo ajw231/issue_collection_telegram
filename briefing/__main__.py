@@ -15,6 +15,7 @@ from .pipeline import build_groups
 from .services import DeliveryUncertain, Gemini, Http, ServiceError, Telegram, collect, collect_corroboration, enrich
 
 ROOT = Path(__file__).resolve().parent.parent
+VERSION = "telegram-industry-v6.3"
 
 
 def read_json(path, default=None):
@@ -213,7 +214,7 @@ def main(argv=None):
     parser.add_argument("mode", choices=["pair", "check", "sources", "preview", "send", "scheduled", "retry_failed", "retry_ai", "retry_consumer"])
     parser.add_argument("--state", default=".state/sent.json")
     args = parser.parse_args(argv)
-    print("실행 버전: telegram-industry-v6.2", flush=True)
+    print("실행 버전: " + VERSION, flush=True)
     config = read_json(ROOT / "config.json")
     sources = read_json(ROOT / "sources.json")
     repair_sector = {'retry_ai': 'ai', 'retry_consumer': 'consumer'}.get(args.mode)
@@ -288,6 +289,7 @@ def main(argv=None):
             print("이 집계 기간의 브리핑은 이미 발송 완료했습니다. 재발송하지 않습니다.")
         return 1 if failed else 0
     report = build(config, sources, now, http, journal)
+    report['version'] = VERSION
     report['supplemental'] = bool(repair_sector)
     report['status'] = 'failed' if len(report['sector_errors']) == len(config['sectors']) else ('partial' if report['sector_errors'] else 'complete')
     messages = render_messages(report, config)
