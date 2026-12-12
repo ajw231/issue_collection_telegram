@@ -230,8 +230,11 @@ class ContextualTests(unittest.TestCase):
         raw = result(['power'], [a])
         raw['sector_reviews'][0]['relevant_ids'] = ['invented-id']
         with patch.object(Gemini, 'ask', return_value=raw):
-            with self.assertRaisesRegex(ServiceError, '내용 검토 결과 형식'):
-                Gemini(Http(), CONFIG).group_request([a], ['power'], CONFIG, 5)
+            model = Gemini(Http(), CONFIG)
+            response = model.group_request([a], ['power'], CONFIG, 5)
+        self.assertEqual(response['sector_reviews'][0]['relevant_ids'], [])
+        self.assertEqual(model.review_diagnostics[0]['warnings']['power'], ['unknown_article_id'])
+        self.assertEqual(response['issues'], raw['issues'])
 
     def test_large_candidate_pool_preserves_every_article_within_prompt_budget(self):
         sectors = list(CONFIG['sectors'])[:6]

@@ -15,7 +15,7 @@ from .pipeline import build_groups
 from .services import DeliveryUncertain, Gemini, Http, ServiceError, Telegram, collect, collect_corroboration, enrich
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = "telegram-industry-v6.3"
+VERSION = "telegram-industry-v6.4"
 
 
 def read_json(path, default=None):
@@ -195,6 +195,7 @@ def build(config, sources, now, http, journal):
     report["model_retries"] = model.retries
     report["usage"] = model.usage
     report["model_responses"] = model.responses
+    report["review_diagnostics"] = model.review_diagnostics
     report["candidate_count"] = len(articles)
     return report
 

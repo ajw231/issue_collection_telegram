@@ -1,8 +1,10 @@
-# 산업별 12시간 텔레그램 브리핑 · v6.3
+# 산업별 12시간 텔레그램 브리핑 · v6.4
 
 국내외 산업 이슈를 한국어 제목·사실 요약·출처 링크로 보냅니다. 매일 한국시간 07:00·19:00에 직전 12시간의 자료를 수집하고 요약·검수를 마친 뒤 발송합니다. 투자 의견은 생성하지 않습니다.
 
 ## 발송 전 자동 검수
+
+부문별 검토 목록은 기사 ID와 해당 부문의 입력 목록을 대조합니다. 손상된 항목이 있으면 확인 가능한 기사와 다른 부문의 검수를 계속합니다. 1차에서 기사 ID와 초안 근거를 모두 확인할 수 없는 부문은 기존 복구 한도 안에서 목록을 한 번 다시 요청합니다. `report.json`의 `review_diagnostics`에 해당 부문과 항목별 오류를 기록합니다.
 
 - 기사마다 원문 구절에 번호를 붙입니다. 모델이 번호를 인용하면 코드는 해당 기사 원문으로 되돌린 뒤 실제 인용과 산업 관련 근거를 확인합니다.
 - 2차 검수에는 부문별로 인용할 수 있는 1차 기사 ID를 명시합니다. 한 부문의 2차 기사 전체가 연결 검증에 실패하면, 원문 근거가 남아 있는 후보만 모아 별도 검수를 한 번 진행합니다. 산업·테크와 소비재에서 각각 최대 한 번입니다.
@@ -70,7 +72,7 @@ v5는 키워드로 후보를 먼저 걸러 부문당 8개만 검토했고, 산�
 
 1. `telegram_industry_v6_0.zip`을 풀어 **내용물 전체를 저장소 최상위의 기존 파일에 덮어씁니다**. ZIP 자체나 폴더를 한 겹 더 감싸서 올리지 않습니다.
 2. 기존 Secrets `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `GEMINI_API_KEY`와 Variables `GEMINI_MODEL`, `ENABLE_DAILY`는 유지합니다. `.state/sent.json`은 삭제하지 않습니다.
-3. 미리 확인하려면 `Actions → Industry Briefing → Run workflow → preview`를 실행합니다. 로그 또는 `report.json`의 `version`에서 `telegram-industry-v6.3`을 확인할 수 있습니다.
+3. 미리 확인하려면 `Actions → Industry Briefing → Run workflow → preview`를 실행합니다. 로그 또는 `report.json`의 `version`에서 `telegram-industry-v6.4`를 확인할 수 있습니다.
 4. 실행 하단 Artifacts의 `telegram-preview.html`과 `report.json`으로 부문별 후보·선정·미달 사유를 확인합니다. preview는 메시지를 보내지 않습니다.
 5. `ENABLE_DAILY=true`라면 다음 정기 회차에 새 버전이 적용됩니다. 이미 보낸 회차의 send는 중복 방지 때문에 재발송되지 않습니다. 디자인이나 분량 확인을 위해 발송 이력을 지우지 않습니다.
 

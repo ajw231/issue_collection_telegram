@@ -145,6 +145,15 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
             raw = model.group_request(selected, sectors, config, maximum)
             for review in raw.get('sector_reviews', []):
                 report.setdefault('semantic_reviews', {}).setdefault(review['sector'], {})['selection'] = review
+            failed_reviews = raw.get('unresolved_sector_reviews', []) if contextual else []
+            if failed_reviews:
+                for sector in failed_reviews:
+                    report['sector_errors'][sector] = '후보 목록 재검토 후에도 관련 기사 판정 미확인'
+                sectors = [s for s in sectors if s not in failed_reviews]
+                if not sectors:
+                    continue
+                selected = [a for a in selected if any(s in a.sectors for s in sectors)]
+                maximum = min(maximum, len(sectors) * config['max_issues_per_sector'])
             drafts, pending, unresolved_sectors = [], [], set()
             for sector in sectors:
                 rows = [i for i in raw['issues'] if i['sector'] == sector]
@@ -261,6 +270,14 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                             'sector': sector, 'stage': 'audit', 'issue_index': index,
                             'reason': '1차 선정 이슈와 연결되는 기사 ID 없음'})
                 report['rejected'] += len(accepted) - len(anchored)
+                audit_review = report.get('semantic_reviews', {}).get(sector, {}).get('audit', {})
+                if not rows and audit_review.get('partial_metadata') and anchors:
+                    # An incomplete review plus silence cannot establish a deliberate exclusion.
+                    report['sector_errors'][sector] = '후보의 최종 검토 결과 미확인'
+                    unresolved_sectors.add(sector)
+                    recovery_candidates[sector] = [d for d in drafts if d['sector'] == sector]
+                    if reserves.get(sector):
+                        conflicts.add(sector)
                 if rows and not anchored:
                     report['sector_errors'][sector] = '검수 결과의 근거 또는 기존 이슈 연결 확인 실패'
                     unresolved_sectors.add(sector)

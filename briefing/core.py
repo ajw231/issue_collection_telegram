@@ -525,7 +525,10 @@ def sector_outcome(report, sector):
     review = report.get('semantic_reviews', {}).get(sector, {}).get('selection')
     if review is not None and reviewed is not None:
         relevant = len(set(review['relevant_ids']))
-        return (f"입력 기사 {reviewed} · AI 관련 판정 {relevant} · "
+        review_count = f'AI 관련 판정 {relevant}'
+        if review.get('partial_metadata'):
+            review_count = f'확인된 관련 기사 {relevant}건' if relevant else '관련 기사 수 미확인'
+        return (f"입력 기사 {reviewed} · {review_count} · "
                 f"초안 {progress.get('drafts', 0)} · 선정 {count}건")
     if count:
         return prefix + f'선정 {count}건'

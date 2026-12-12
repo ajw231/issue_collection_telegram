@@ -13,7 +13,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.robotparser import RobotFileParser
 
 from .core import Article, KST, article_text, candidate_sectors, canonical_url, clean, digest, domain_allowed, feed_entries, merge_candidate, origin_for, relevant_sectors, validate_issues
-from .model_response import api_error_diagnostics, basic_schema, group_schema, parse_response
+from .model_response import REVIEW_REASONS, api_error_diagnostics, basic_schema, group_schema, parse_response, sector_review_rows
 from .grounding import expand_refs, indexed_text
 
 
@@ -385,6 +385,8 @@ class Gemini:
         self.responses = []
         self.schema_disabled = False
         self.audit_recoveries = 0
+        self.recovery_groups = set()
+        self.review_diagnostics = []
         self.model = os.getenv("GEMINI_MODEL", "").strip() or config["model"]
         if not re.fullmatch(r"gemini-[a-zA-Z0-9.\-]+", self.model):
             raise ServiceError("GEMINI_MODEL 형식 오류")
@@ -518,11 +520,70 @@ class Gemini:
         draft_ids = {identifier for item in issues for identifier in item['article_ids']}
         return [item for item in accepted if set(item['article_ids']) & draft_ids]
 
-    def recover_audit(self, articles, sectors, config, candidates):
-        if self.audit_recoveries >= min(2, config.get('audit_recovery_groups', 0)):
+    def reserve_group_recovery(self, sectors, config):
+        group = config['sectors'][sectors[0]]['group']
+        if group in self.recovery_groups or self.audit_recoveries >= min(2, config.get('audit_recovery_groups', 0)):
             raise ServiceError('추가 검수 한도 도달')
         self.audit_recoveries += 1
+        self.recovery_groups.add(group)
+
+    def recover_audit(self, articles, sectors, config, candidates):
+        self.reserve_group_recovery(sectors, config)
         return self.group_request(articles, sectors, config, len(candidates), drafts=[], rejected_drafts=candidates)
+
+    def read_sector_reviews(self, result, articles, sectors, config, stage):
+        reviews, warnings = sector_review_rows(result.get('sector_reviews'), sectors, articles)
+        result['unresolved_sector_reviews'] = []
+        result['sector_reviews'] = list(reviews.values())
+        if not warnings:
+            return
+        log = {'stage': stage, 'warnings': warnings}
+        self.review_diagnostics.append(log)
+        for sector in sectors:
+            if sector in warnings:
+                reviews[sector]['partial_metadata'] = True
+        print('부문 검토 목록 점검: ' + json.dumps(warnings, ensure_ascii=False), flush=True)
+        # The issue and its evidence still go through the regular independent audit.
+        eligible = {a.id: a.sectors for a in articles}
+        supported = set()
+        for issue in result['issues']:
+            evidence = issue.get('evidence')
+            if isinstance(evidence, list) and any(isinstance(e, dict) and isinstance(e.get('article_id'), str)
+                    and issue['sector'] in eligible.get(e['article_id'], ()) for e in evidence):
+                supported.add(issue['sector'])
+        retry = [s for s in sectors if s in warnings and not reviews[s]['relevant_ids'] and s not in supported]
+        if stage != 'selection' or not retry:
+            return
+        # Recover discovery metadata only. No titles/summaries produced here are publishable.
+        payload = {'task': 'Review each listed sector independently. Use only the supplied articles for that sector. '
+                   'Return JSON with sector_reviews, one row per sector, containing sector, relevant_ids and reason. '
+                   'Use an empty array when no article qualifies.', 'allowed_reasons': REVIEW_REASONS,
+                   'sectors': {s: config['sectors'][s]['scope'] for s in retry}}
+        try:
+            for length in (300, 100, 0):
+                payload['articles'] = [{'id': a.id, 'sectors': [s for s in retry if s in a.sectors],
+                                        'title': a.title[:200], 'text': a.text[:length]}
+                                       for a in articles if any(s in a.sectors for s in retry)]
+                prompt = json.dumps(payload, ensure_ascii=False)
+                if len(prompt) <= config.get('max_prompt_chars', 62000):
+                    break
+            else:
+                raise ServiceError('검토 목록 입력 예산 초과')
+            self.reserve_group_recovery(retry, config)
+            answer = self.ask(prompt)
+            fixed, remaining = sector_review_rows(answer.get('sector_reviews'), retry, articles)
+            for sector in retry:
+                if sector in remaining:
+                    fixed[sector]['partial_metadata'] = True
+            reviews.update(fixed)
+            log['recheck_warnings'] = remaining
+            unresolved = [s for s in retry if s in remaining and not fixed[s]['relevant_ids']]
+        except (ServiceError, ValueError) as error:
+            log['recheck_error'] = str(error)
+            unresolved = retry
+        log.update(rechecked=retry, unresolved=unresolved)
+        result['unresolved_sector_reviews'] = unresolved
+        result['sector_reviews'] = list(reviews.values())
 
     def group_request(self, articles, sectors, config, max_issues, drafts=None, rejected_drafts=None, reserve_ids=None):
         """One bounded call per group, for selection OR independent second-pass review."""
@@ -662,18 +723,7 @@ class Gemini:
             raise ServiceError('분야별 AI 결과 형식 오류 또는 검토 누락')
         if contextual:
             expand_refs(result['issues'], catalog, required_passages)
-            reviews = result.get('sector_reviews')
-            lookup = {a.id: a for a in articles}
-            if not isinstance(reviews, list) or len(reviews) != len(sectors):
-                raise ServiceError('부문별 내용 검토 결과 누락')
-            seen_sectors = set()
-            for row in reviews:
-                if (not isinstance(row, dict) or not isinstance(row.get('sector'), str) or row['sector'] not in sectors
-                        or row['sector'] in seen_sectors or not isinstance(row.get('relevant_ids'), list)
-                        or row.get('reason') not in ('target_met', 'few_relevant', 'duplicate_events', 'insufficient_evidence', 'no_material_update')
-                        or any(not isinstance(i, str) or i not in lookup or row['sector'] not in lookup[i].sectors for i in row['relevant_ids'])):
-                    raise ServiceError('부문별 내용 검토 결과 형식 오류')
-                seen_sectors.add(row['sector'])
+            self.read_sector_reviews(result, articles, sectors, config, 'selection' if drafts is None else 'audit')
         if not rejected_drafts and any(i.get('repair_ref') for i in result['issues']):
             raise ServiceError('등록되지 않은 초안 수정 식별자')
         if rejected_drafts:

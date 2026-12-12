@@ -13,6 +13,50 @@ FINISH_REASONS = frozenset({
 })
 BLOCK_REASONS = frozenset({'SAFETY', 'OTHER', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'IMAGE_SAFETY'})
 
+REVIEW_REASONS = ('target_met', 'few_relevant', 'duplicate_events', 'insufficient_evidence', 'no_material_update')
+
+
+def sector_review_rows(raw, sectors, articles):
+    """Keep only supplied, sector-eligible candidate IDs. Report metadata defects separately."""
+    groups = {s: [] for s in sectors}
+    warnings = {s: set() for s in sectors}
+    eligible = {a.id: a.sectors for a in articles}
+    for row in raw if isinstance(raw, list) else []:
+        sector = row.get('sector') if isinstance(row, dict) else None
+        if not isinstance(sector, str) or sector not in groups:
+            warnings.setdefault('_unassigned', set()).add('unknown_sector_or_row')
+            continue
+        groups[sector].append(row)
+    reviews = {}
+    for sector, rows in groups.items():
+        problems = warnings[sector]
+        if not rows:
+            problems.add('missing_review')
+        if len(rows) > 1:
+            problems.add('duplicate_review')
+        ids = {}
+        reasons = set()
+        for row in rows:
+            reason = row.get('reason')
+            if reason in REVIEW_REASONS:
+                reasons.add(reason)
+            else:
+                problems.add('invalid_reason')
+            values = row.get('relevant_ids')
+            if not isinstance(values, list):
+                problems.add('invalid_id_list')
+                continue
+            for aid in values:
+                if not isinstance(aid, str) or aid not in eligible:
+                    problems.add('unknown_article_id')
+                elif sector not in eligible[aid]:
+                    problems.add('ineligible_article_id')
+                else:
+                    ids[aid] = None
+        reviews[sector] = {'sector': sector, 'relevant_ids': list(ids),
+                           'reason': next(iter(reasons)) if len(reasons) == 1 else 'unknown'}
+    return reviews, {s: sorted(v) for s, v in warnings.items() if v}
+
 
 def api_error_diagnostics(raw):
     """Classify a bounded Google error body without exporting its free-form text."""
