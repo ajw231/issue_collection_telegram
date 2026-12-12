@@ -429,6 +429,31 @@
         "sent"
       ],
       "failed_sectors": []
+    },
+    "2026-12-13T07:00:half_day": {
+      "status": "in_progress",
+      "hashes": [
+        "7eaefc7f10c618d21451232b",
+        "0c67aff9648c0b065a2994ef",
+        "8f42839cfb07d94b3869f97f",
+        "c481123aa312178e70328079",
+        "b76d52ffd060708ff87cb1f6",
+        "610ccb0089929679bd7e1c1f",
+        "2467412d2881d4f49001692d",
+        "11155f99eb8d7fc59616cc8d",
+        "063458cd275d7a50dd99d829"
+      ],
+      "parts": [
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready"
+      ]
     }
   },
   "articles": {
