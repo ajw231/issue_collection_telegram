@@ -487,6 +487,31 @@
       "failed_sectors": [
         "power"
       ]
+    },
+    "2026-12-14T07:00:half_day": {
+      "status": "in_progress",
+      "hashes": [
+        "2b8a3a0fc62f59096dc5d95e",
+        "21075ed57f1f11437a448cc0",
+        "a729f4c98e077cb0a75e8ac6",
+        "4bae0eedd34e4f7a666978ba",
+        "29447b224818e9b9801014d9",
+        "490881a8396faf614dee2ded",
+        "ebec57fcae486c30651712ee",
+        "78d0a4599b269ad29c0aed2b",
+        "795339a37a814a420c3ece45"
+      ],
+      "parts": [
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready",
+        "ready"
+      ]
     }
   },
   "articles": {
