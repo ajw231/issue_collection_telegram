@@ -489,7 +489,7 @@
       ]
     },
     "2026-12-14T07:00:half_day": {
-      "status": "in_progress",
+      "status": "complete",
       "hashes": [
         "2b8a3a0fc62f59096dc5d95e",
         "21075ed57f1f11437a448cc0",
@@ -511,6 +511,15 @@
         "sent",
         "sent",
         "sent"
+      ],
+      "failed_sectors": [
+        "ai_cloud",
+        "memory",
+        "compute_foundry",
+        "components",
+        "power",
+        "batteries",
+        "beauty"
       ]
     }
   },
@@ -676,6 +685,7 @@
     "479c953097d5f044dbd01344": "2026-12-13T19:00:00+09:00",
     "b2ed2ea00b5d1099acd364ac": "2026-12-13T19:00:00+09:00",
     "b7269e0f4d1a356b75421698": "2026-12-13T19:00:00+09:00",
-    "8caf99b731e8bc58ff4a0d14": "2026-12-13T19:00:00+09:00"
+    "8caf99b731e8bc58ff4a0d14": "2026-12-13T19:00:00+09:00",
+    "6dd42a63b1cfce4f0685bca7": "2026-12-14T07:00:00+09:00"
   }
 }
