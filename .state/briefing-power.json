@@ -2,13 +2,17 @@
   "schema": 1,
   "deliveries": {
     "2026-12-14T20:00:00+09:00|power": {
-      "status": "in_progress",
+      "status": "complete",
       "hashes": [
         "c8ae302e6fb157ca18f44930"
       ],
       "parts": [
         "sent"
-      ]
+      ],
+      "failed_sectors": [
+        "generation"
+      ],
+      "event_ids": []
     }
   },
   "articles": {}
