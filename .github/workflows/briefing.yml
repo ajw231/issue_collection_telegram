@@ -6,16 +6,24 @@ on:
       mode:
         description: 'pair=대화방 번호, check=연결, preview=미리보기, send=발송, retry_failed=실패 부문 보충'
         required: true
-        default: check
+        default: preview
         type: choice
         options: [pair, check, sources, preview, send, retry_failed]
+      topic:
+        description: '대상 봇 (전체 또는 개별)'
+        default: all
+        required: true
+        type: choice
+        options: [all, ai, power, consumer]
       pair_code:
         description: 'pair 모드만: 봇에 보낸 /setup 뒤의 영문·숫자 12자 이상 코드'
         required: false
         type: string
   schedule:
-    # 10:00/22:00 UTC = 19:00/다음 날 07:00 KST. 집계 후 전송; 지연 가능.
-    - cron: '0 10,22 * * *'
+    # KST 08:00 AI + power, 19:00 consumer, 20:00 AI + power
+    - cron: '0 23 * * *'
+    - cron: '0 10 * * *'
+    - cron: '0 11 * * *'
 
 permissions:
   contents: read
@@ -31,6 +39,7 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,21 +50,32 @@ jobs:
           python-version: '3.12'
       - name: Run local checks
         run: python -m unittest discover -s tests -v
+      - name: Pin scheduled window to initial run
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          echo "BRIEFING_CREATED_AT=$created" >> "$GITHUB_ENV"
       - name: Collect and deliver
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          POWER_BOT_TOKEN: ${{ secrets.POWER_BOT_TOKEN }}
+          CONSUMER_BOT_TOKEN: ${{ secrets.CONSUMER_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           PAIR_CODE: ${{ inputs.pair_code }}
           RUN_MODE: ${{ github.event_name == 'schedule' && 'scheduled' || inputs.mode }}
+          BRIEFING_TOPIC: ${{ inputs.topic }}
+          BRIEFING_CRON: ${{ github.event.schedule }}
           STATE_COMMIT_ENABLED: 'true'
-        run: python -m briefing "$RUN_MODE"
+        run: python -m briefing.dispatch "$RUN_MODE"
       - name: Save preview and diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: briefing-preview-${{ github.run_id }}
+          name: briefing-preview-${{ github.run_id }}-${{ github.run_attempt }}
           path: output/
           if-no-files-found: ignore
           retention-days: 3
