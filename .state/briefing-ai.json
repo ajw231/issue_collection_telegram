@@ -2,14 +2,24 @@
   "schema": 1,
   "deliveries": {
     "2026-12-14T20:00:00+09:00|ai": {
-      "status": "in_progress",
+      "status": "complete",
       "hashes": [
         "e296c31e613449da63855225"
       ],
       "parts": [
         "sent"
+      ],
+      "failed_sectors": [],
+      "event_ids": [
+        "0b7b37be667a2edc2d82ebc8",
+        "c5d93e33aac2bd04f4ad938b",
+        "fc9eaa97dd3a64f6126f9ad5"
       ]
     }
   },
-  "articles": {}
+  "articles": {
+    "9bf6bd9395e0bdc2d3b58e4d": "2026-12-14T20:00:00+09:00",
+    "2979b3355e3e4dc89c27f2bf": "2026-12-14T20:00:00+09:00",
+    "b1b7c64214ebef99b8838bd7": "2026-12-14T20:00:00+09:00"
+  }
 }
