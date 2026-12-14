@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "deliveries": {
+    "2026-12-14T19:00:00+09:00|consumer": {
+      "status": "in_progress",
+      "hashes": [
+        "3255334c44655ace40656c6c"
+      ],
+      "parts": [
+        "ready"
+      ]
+    }
+  },
+  "articles": {}
+}
