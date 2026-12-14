@@ -4,7 +4,11 @@ from __future__ import annotations
 import json
 import re
 import time
-from datetime import datetime
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from html import unescape
+from threading import Lock
+from statistics import median
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -38,3 +42,144 @@ def parse_chart(raw):
     if not rows:
         raise ValueError("no daily bars")
     return dict(sorted(rows.items()))
+
+
+MARKET = "https://m.stock.naver.com/api/stocks/marketValue/{}?page={}&pageSize=100"
+REFERENCE = ("005930", "000660", "035420")
+_lock = Lock()
+_last = 0.0
+
+
+def limited_get(url):
+    global _last
+    with _lock:
+        time.sleep(max(0.0, _last + 0.16 - time.monotonic()))
+        _last = time.monotonic()
+    return get(url)
+
+
+def listed(companies):
+    out = {}
+    for c in companies:
+        code, name = c["ticker"], c["name"]
+        if c["market"] not in ("KOSPI", "KOSDAQ") or not re.fullmatch(r"[0-9A-Z]{6}", code):
+            continue
+        if re.search(r"스팩|기업인수목적|SPAC", name, re.I):
+            continue
+        if code in out:
+            raise ValueError("중복 종목코드")
+        out[code] = c
+    return out
+
+
+def kind_list(raw):
+    body = raw.decode("cp949")
+    markets = {"유가": "KOSPI", "유가증권": "KOSPI", "코스피": "KOSPI", "코스닥": "KOSDAQ"}
+    firms = []
+    for row in re.findall(r"<tr\b[^>]*>(.*?)</tr>", body, re.I | re.S):
+        cells = [unescape(re.sub(r"<[^>]*>", "", t)).strip()
+                 for t in re.findall(r"<td\b[^>]*>(.*?)</td>", row, re.I | re.S)]
+        if len(cells) < 6 or cells[1] not in markets:
+            continue
+        name, market, code, sector, products, date = cells[:6]
+        firms.append(dict(name=name, ticker=code, market=markets[market], sector=sector,
+                          products=products, listedAt=date))
+    return listed(firms)
+
+
+def universe():
+    for label, url, parse in [
+        ("KIND", KIND, kind_list),
+        ("기존 스크리너 명부", UNIVERSE, lambda raw: listed(json.loads(raw)["companies"])),
+    ]:
+        try:
+            result = parse(get(url))
+            counts = Counter(c["market"] for c in result.values())
+            if counts["KOSPI"] >= 700 and counts["KOSDAQ"] >= 1500:
+                return result, label
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    raise RuntimeError("상장사 명부 확인 실패")
+
+
+def number(value):
+    try:
+        return int(str(value).replace(",", ""))
+    except ValueError:
+        return 0
+
+
+def quotes(market, pages=60):
+    result = {}
+    for page in range(1, pages + 1):
+        data = json.loads(limited_get(MARKET.format(market, page)))
+        items = data["stocks"]
+        count = len(result)
+        for q in items:
+            code = q["itemCode"]
+            result[code] = dict(day=(q.get("localTradedAt") or "")[:10].replace("-", ""),
+                                price=number(q.get("closePrice")),
+                                cap=number(q.get("marketValueRaw")) or number(q.get("marketValue")) * 10**8,
+                                amount=number(q.get("accumulatedTradingValueRaw")) or
+                                       number(q.get("accumulatedTradingValue")) * 10**6,
+                                status=q.get("marketStatus"), volume=number(q.get("accumulatedTradingVolume")))
+        if not items or count == len(result) or len(items) < 100 or len(result) >= (number(data.get("totalCount")) or 99999):
+            break
+    return result
+
+
+def chart(code):
+    try:
+        return parse_chart(limited_get(CHART.format(code)))
+    except (OSError, ValueError):
+        return {}
+
+
+def sessions(charts, end):
+    common = Counter(d for bars in charts for d, (_, volume) in bars.items() if d <= end and volume)
+    days = sorted(d for d, count in common.items() if count >= 2)
+    if len(days) < 80:
+        raise RuntimeError("기준 거래일 확인 실패")
+    return days
+
+
+def baseline(end):
+    charts = {k: chart(k) for k in REFERENCE}
+    return sessions(charts.values(), end), charts
+
+
+def collect(companies, days, charts, live):
+    raw_quotes = {}
+    for market in ("KOSPI", "KOSDAQ"):
+        raw_quotes.update(quotes(market))
+    date = days[-1]
+    listed_codes = {k for k, c in companies.items()
+                    if (c.get("listedAt") or "").replace("-", "") <= days[-61]}
+    if len(raw_quotes.keys() & listed_codes) < 0.97 * len(listed_codes):
+        raise RuntimeError("시세 목록이 불완전하여 재수집 필요")
+    current = {k: q for k, q in raw_quotes.items() if q["day"] == date and k in listed_codes}
+    if live and (len(current) < 0.93 * len(listed_codes) or
+                 sum(q["status"] == "OPEN" for q in current.values()) > 5):
+        raise RuntimeError("당일 정규장 종가 확인 실패")
+    # Stopped issues have no confirmed volume. Never fill missing days with zeros.
+    target = {k for k in listed_codes if not live or k not in raw_quotes or
+              (k in current and current[k]["volume"] > 0)}
+    def valid(k):
+        bar = charts.get(k, {}).get(date)
+        return bar and (not live or k not in current or bar[0] == current[k]["price"])
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for attempt in range(2):
+            pending = sorted(k for k in target if not valid(k))
+            if not pending:
+                break
+            if attempt:
+                time.sleep(5)
+            for i, (k, bars) in enumerate(zip(pending, pool.map(chart, pending)), 1):
+                charts[k] = bars
+                if i % 500 == 0:
+                    print(f"일봉 조회 {i}/{len(pending)}", flush=True)
+    good = {k: charts[k] for k in target if valid(k)}
+    if not target or len(good) < 0.97 * len(target):
+        raise RuntimeError(f"일봉 부족 {len(good)}/{len(target)}. 불완전한 순위 발송 보류")
+    return good, current, len(target) - len(good)
