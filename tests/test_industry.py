@@ -404,9 +404,13 @@ class IndustryTests(unittest.TestCase):
         self.assertIn('복수·공식 출처 대조 미충족', battery)
         self.assertGreater(battery.index('ℹ️'), battery.index('↗'))
 
-    def test_schedule_is_0700_and_1900_kst(self):
+    def test_schedule_is_0800_1900_2000_kst(self):
         workflow = (ROOT / '.github/workflows/briefing.yml').read_text(encoding='utf-8')
-        self.assertIn("cron: '0 10,22 * * *'", workflow)
+        from briefing.dispatch import SCHEDULES
+        self.assertEqual({8, 19, 20}, {hour for hour, _ in SCHEDULES.values()})
+        self.assertEqual(workflow.count('cron:'), 3)
+        for cron in SCHEDULES:
+            self.assertIn(f"cron: '{cron}'", workflow)
         self.assertIn('retry_failed', workflow)
         self.assertIn("vars.ENABLE_DAILY == 'true'", workflow)
 

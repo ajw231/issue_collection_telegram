@@ -37,13 +37,25 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class Http:
-    def __init__(self, timeout=18):
+    def __init__(self, timeout=18, public_cache=None):
         self.timeout = timeout
+        self.public_cache = public_cache
         self.opener = build_opener(NoRedirect())
         self.robots = {}
         self.user_agent = "PersonalIssueBrief/1.0"
 
     def fetch(self, url, domains, payload=None, headers=None, timeout=None):
+        if self.public_cache is not None and payload is None and not headers:
+            key = (url, tuple(sorted(domains)))
+            if key in self.public_cache:
+                return self.public_cache[key]
+            result = self._fetch(url, domains, payload, headers, timeout)
+            if len(self.public_cache) < 512 and len(result[0]) <= 512_000:
+                self.public_cache[key] = result
+            return result
+        return self._fetch(url, domains, payload, headers, timeout)
+
+    def _fetch(self, url, domains, payload, headers, timeout):
         original_host = urlparse(url).hostname
         for _ in range(6):
             if not domain_allowed(url, domains) or urlparse(url).scheme != "https" or urlparse(url).username or urlparse(url).port not in (None, 443):
@@ -172,7 +184,7 @@ def _collect_sequential(source_list, config, start, end, http):
 
 def collect(source_list, config, start, end, http):
     def one(source):
-        client = Http(http.timeout) if type(http) is Http else http
+        client = Http(http.timeout, http.public_cache) if type(http) is Http else http
         return _collect_sequential([source], config, start, end, client)
     merged, coverage = {}, []
     with ThreadPoolExecutor(max_workers=6) as pool:
@@ -199,6 +211,20 @@ def collect(source_list, config, start, end, http):
     return list(merged.values()), coverage
 
 
+def company_search_groups(leaders, language):
+    """Search four issuers at a time so a busy issuer cannot crowd out the entire list."""
+    for start in range(0, len(leaders), 4):
+        terms = []
+        for aliases in leaders[start:start + 4]:
+            localized = [name for name in aliases if bool(re.search('[가-힣]', name)) == (language == 'ko')]
+            if language == 'ko':
+                # Korean articles often use Latin abbreviations such as AWS or TSMC.
+                localized.extend(name for name in aliases if name.isascii() and name.isupper())
+            terms.extend(localized or aliases[:1])
+        if terms:
+            yield list(dict.fromkeys(terms))
+
+
 def discover_sectors(source_list, config, start, end, http):
     jobs = []
     for sector, details in config['sectors'].items():
@@ -207,18 +233,24 @@ def discover_sectors(source_list, config, start, end, http):
             if publishers:
                 if config.get('screening_mode') == 'contextual':
                     for lane, terms in details['discovery_queries'][language].items():
-                        jobs.append((sector, details, language, publishers, lane, terms))
+                        if config.get('scenario_mode') and lane == 'company' and details.get('leaders'):
+                            for group in company_search_groups(details['leaders'], language):
+                                jobs.append((sector, details, language, publishers, lane, group))
+                        elif terms:
+                            jobs.append((sector, details, language, publishers, lane, terms))
                 else:
                     jobs.append((sector, details, language, publishers, 'industry', details['search_terms'][language]))
     def one(job):
         sector, details, language, publishers, lane, terms = job
-        client = Http(http.timeout) if type(http) is Http else http
+        client = Http(http.timeout, http.public_cache) if type(http) is Http else http
         domains = sorted({d for s in publishers for d in s['domains']})
         # Curated company and product names, never arbitrary feed text, form discovery queries.
         query = '(' + ' OR '.join('"' + term.replace('"', '') + '"' for term in terms) + ') ('
         query += ' OR '.join('site:' + d for d in domains) + ') when:2d'
         status = {'sector': sector, 'language': language, 'lane': lane, 'source_ids': [s['id'] for s in publishers],
                   'status': 'failed', 'usable': 0}
+        if config.get('scenario_mode') and lane == 'company':
+            status['company_terms'] = terms
         articles = []
         queries = [query]
         if config.get('screening_mode') == 'contextual' and lane in ('industry', 'policy'):
@@ -255,7 +287,7 @@ def discover_sectors(source_list, config, start, end, http):
         status['usable'] = len(articles)
         return articles, status
     found, statuses = {}, []
-    with ThreadPoolExecutor(max_workers=6) as workers:
+    with ThreadPoolExecutor(max_workers=3 if config.get('scenario_mode') else 6) as workers:
         for articles, status in workers.map(one, jobs):
             for a in articles:
                 if a.url in found:
@@ -292,7 +324,7 @@ def enrich(articles, source_list, config, http):
     for article in articles:
         grouped.setdefault(article.source_id, []).append(article)
     def one(group):
-        client = Http(http.timeout) if type(http) is Http else http
+        client = Http(http.timeout, http.public_cache) if type(http) is Http else http
         return _enrich_sequential(group, source_list, config, client)
     with ThreadPoolExecutor(max_workers=6) as pool:
         return [article for group in pool.map(one, grouped.values()) for article in group]
@@ -309,7 +341,7 @@ def collect_corroboration(issues, pool, source_list, config, sector, start, end,
     """Find candidate counterparts. Discovery/title overlap is never proof of corroboration."""
     lookup = {a.id: a for a in pool}
     additions, diagnostics = {}, []
-    for issue in issues[:config['max_issues_per_sector']]:
+    for issue in issues[:config.get('max_issues_per_sector')]:
         seeds = [lookup[i] for i in issue['article_ids'] if i in lookup]
         if not seeds:
             continue
@@ -326,7 +358,7 @@ def collect_corroboration(issues, pool, source_list, config, sector, start, end,
         row = {'title': issue['title'], 'pool_matches': len(existing), 'discovered': 0, 'status': 'pool_only'}
         # Search only curated publishers, in the same news window, with sanitized title terms.
         domains = sorted({d for s in other_sources for d in s['domains']})
-        if len(terms) < 2 or not domains:
+        if len(terms) < 2 or not domains or (config.get('scenario_mode') and len(existing) >= 2):
             diagnostics.append(row)
             continue
         query = ' '.join(terms[:4]) + ' (' + ' OR '.join('site:' + d for d in domains) + ') when:2d'
@@ -362,7 +394,7 @@ Use only supplied evidence. Do not use prior knowledge to invent news, numbers, 
 No investment recommendations, causal speculation, beneficiary lists or your own analysis.
 Facts, company claims, estimates, bill proposals, passed laws, effective laws, capex plans and actual spending are distinct.
 Group duplicate reporting of the SAME event; do not group unrelated news because they name the same company.
-Report important positive AND negative developments. Include each distinct supported business update up to the sector limit. Exclude promotional copy, routine personnel news and stock-price-only news.
+Report important positive AND negative developments. Include each distinct supported material update. Exclude promotional copy, routine personnel news and stock-price-only news.
 Prioritize demand/supply, sales, earnings, guidance, capacity, capital spending, regulation and measurable adoption/trends.
 Awards, ceremonies and CSR are not material industry developments by themselves. Consumer excludes insurance, pensions and banking disputes.
 Do not favor a publisher just because its full text is longer. Include material domestic AND overseas events when the evidence supports them.
@@ -592,9 +624,8 @@ class Gemini:
              'importance': 3, 'comparison': 'single|same_fact|related|conflict', 'evidence': [
                  {'article_id': 'supplied ID', 'quote': 'EXACT source substring, 12-200 characters',
                   'origin_group': 'original report or common press release identifier'}]}]}
+        scenario = config.get('scenario_mode')
         task = ('Review EVERY supplied sector and return reviewed_sectors listing all of them, including sectors with no material issue. '
-                'Select at most max_issues in total and at most per_sector per sector. Return every qualifying distinct event up to these limits; zero is correct only when none qualify. '
-                'The scope of each sector is independent: memory, power and batteries DO NOT require an AI or data-center link. '
                 'Classify each event into its most specific sector, only once; company-name hits can concern an unrelated business. '
                 'Prioritize new demand/supply, prices, capacity, earnings/guidance, policy and measurable consumption trends. '
                 'Compare available outlets and official sources. Reprints are not independent sources. '
@@ -602,16 +633,41 @@ class Gemini:
                 'Never infer body facts from a headline. Exclude awards/ceremonies/CSR and finance-consumer disputes. '
                 'Travel/leisure concerns commercial demand, supply, tourism, bookings and earnings; exclude leader/diplomatic travel or special flights without a concrete commercial industry change.')
         data = {'task': task, 'sectors': {s: {'name': config['sectors'][s]['name'], 'scope': config['sectors'][s]['scope']} for s in sectors},
-                'max_issues': max_issues, 'per_sector': config['max_issues_per_sector'], 'schema': schema}
+                'schema': schema}
+        if scenario:
+            for s in sectors:
+                data['sectors'][s]['leaders'] = [entry[0] for entry in config['sectors'][s]['leaders']]
+            data['task'] += (
+                ' Report every distinct material fact that confirms, weakens, reverses or changes the timing of a sector scenario. '
+                'No quota. A meaningful new observation confirming a sustained trend qualifies, including unchanged guidance '
+                'in a new report. Reject repeated commentary, recycled numbers, generic product PR and routine price moves. '
+                'Weigh industry, policy, demand signals and company events independently. Include smaller firms outside the '
+                'leaders list when their contracts, cancellations, utilization, capacity, customer wins, sales, bookings or '
+                'distribution reveal an industry change. A single reliable source can qualify. '
+                'For company-specific decisions set event_type=company and include the company or brand in the Korean title. '
+                'For emerging commercial trends use demand. Preserve magnitude, period and units when reported. '
+                'Use the scenario as a selection question only. Output reported facts without opinions or impact forecasts. '
+                'Route compute purchases, AI economics and server hardware to ai only. Grid approvals, utility CapEx, '
+                'generation, electricity supply and ESS belong to power only. Split a joint announcement only when '
+                'it contains independently evidenced developments. This edition is ' + config['topic'] + '. '
+                'Score 1=irrelevant, 2=routine, 3=material confirmation or change, 4=major, 5=structural. '
+                'Include every qualifying event scoring 3 or higher, even with multiple developments in the same sector. '
+                'An empty list is valid when the evidence contains no material updates. ')
+        else:
+            data.update(max_issues=max_issues, per_sector=config['max_issues_per_sector'])
+            data['task'] += (' Select at most max_issues in total and at most per_sector per sector. '
+                             'The scope of each sector is independent: memory, power and batteries DO NOT require an AI or data-center link. ')
         contextual = config.get('screening_mode') == 'contextual'
         if contextual:
-            data['target_per_sector'] = [config.get('target_min_issues_per_sector', 3), config['max_issues_per_sector']]
+            if not scenario:
+                data['target_per_sector'] = [config.get('target_min_issues_per_sector', 3), config['max_issues_per_sector']]
+                data['task'] += (' Review all sectors independently; aim for 3-5 DISTINCT substantive updates in EACH. '
+                                 'Draft each event scoring 2 or more, highest scores first up to per_sector. A single reliable report qualifies. '
+                                 'Importance: 1=promotion/noise, 2=useful concrete business/industry update, 3=material, 4=major, 5=structural. ')
             data['task'] += (
                 ' CONTEXTUAL SCREENING: inputs are broad publisher feeds and company/industry/policy discovery, NOT preclassified news. '
                 'Decide relevance from the actual business activity and event in the supplied title/text. Routing sectors and search lanes are hints, NOT proof. '
-                'Review all sectors independently; aim for 3-5 DISTINCT substantive updates in EACH, including incremental industry developments, '
-                'For each sector, first inventory distinct events about orders, capacity, prices, sales, earnings or policy. Draft each event scoring 2 or more, highest scores first up to per_sector. A single reliable report qualifies. Do not stop after finding one issue. Do not combine unrelated events. '
-                'Importance: 1=promotion/noise, 2=useful concrete business/industry update, 3=material, 4=major, 5=structural. '
+                'For each sector inventory distinct events about orders, capacity, prices, sales, earnings or policy. Do not combine unrelated events. '
                 'Company names and ambiguous words NEVER establish relevance: circulating Bitcoin supply is NOT merchandise distribution/retail; '
                 'retail investor trading is NOT retail sales; food packaging is NOT semiconductor packaging; AI transformers are NOT electrical equipment. '
                 'Exclude crypto/stock-price-only news unless the actual event changes the sector business itself, with explicit source evidence. '
@@ -625,7 +681,7 @@ class Gemini:
                 'Use unclear when the exact stage is not supported; mention uncertainty in the summary. '
                 'Return one sector_reviews entry per sector with relevant_ids of actually relevant supplied candidates and reason '
                 'target_met|few_relevant|duplicate_events|insufficient_evidence|no_material_update. These are review judgements, not proof of complete market coverage. '
-                'Never pad the target with unrelated news, duplicate events or older stories. Use 1-2 concise Korean summary sentences per issue.')
+                'Exclude unrelated news, duplicate events and older stories. Use 1-2 concise Korean summary sentences per issue.')
             schema['issues'][0].update(scope_quote='EXACT source substring establishing business subject',
                                        event_type='company|industry|demand|policy', policy_stage='not_policy or supported policy stage')
             schema['sector_reviews'] = [{'sector': 'allowed sector', 'relevant_ids': ['actually relevant supplied ID'],
@@ -714,7 +770,7 @@ class Gemini:
                 break
         else:
             raise ServiceError('입력 예산 초과: 기사 수 또는 요약 길이를 줄여야 합니다')
-        result = self.ask(prompt, response_schema=group_schema(sectors, max_issues, rejected_drafts, contextual=contextual))
+        result = self.ask(prompt, response_schema=group_schema(sectors, None if scenario else max_issues, rejected_drafts, contextual=contextual))
         if (not isinstance(result.get('issues'), list) or not isinstance(result.get('reviewed_sectors'), list)
                 or any(not isinstance(s, str) for s in result['reviewed_sectors'])
                 or len(result['reviewed_sectors']) != len(sectors)
@@ -751,11 +807,11 @@ class Gemini:
 
 
 class Telegram:
-    def __init__(self, http):
+    def __init__(self, http, token_name="TELEGRAM_BOT_TOKEN"):
         self.http = http
-        self.token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+        self.token = os.getenv(token_name, "").strip()
         if not self.token:
-            raise ServiceError("TELEGRAM_BOT_TOKEN Secret이 없습니다")
+            raise ServiceError(token_name + " Secret이 없습니다")
 
     def call(self, method, payload):
         try:

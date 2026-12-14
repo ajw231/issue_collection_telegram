@@ -226,8 +226,10 @@ def group_schema(sectors, max_issues, rejected_drafts=None, contextual=False):
     result = obj({
         'reviewed_sectors': {'type': 'array', 'items': enum(sectors),
                              'minItems': len(sectors), 'maxItems': len(sectors)},
-        'issues': {'type': 'array', 'items': issue, 'maxItems': max_issues},
+        'issues': {'type': 'array', 'items': issue},
     })
+    if max_issues is not None:
+        result['properties']['issues']['maxItems'] = max_issues
     if contextual:
         for name in ('scope_quote', 'event_type', 'policy_stage'):
             issue['properties'][name] = {'type': 'string'}

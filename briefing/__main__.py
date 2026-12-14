@@ -69,7 +69,8 @@ class Journal:
         return record
 
 
-def send_once(journal, key, messages, telegram, chat, article_ids, day, failed_sectors=()):
+def send_once(journal, key, messages, telegram, chat, article_ids, day, failed_sectors=(),
+              *, event_ids=None, repair_base=None):
     if journal.completed(key):
         return 0
     record = journal.prepare(key, messages)
@@ -94,6 +95,12 @@ def send_once(journal, key, messages, telegram, chat, article_ids, day, failed_s
         time.sleep(1.1)
     record["status"] = "complete"
     record["failed_sectors"] = list(failed_sectors)
+    if event_ids is not None:
+        record['event_ids'] = event_ids
+    if repair_base:
+        base = journal.data['deliveries'][repair_base]
+        base['failed_sectors'] = record['failed_sectors']
+        base.setdefault('event_ids', []).extend(record.get('event_ids', []))
     journal.data["articles"].update({article_id: day for article_id in article_ids})
     threshold = (datetime.fromisoformat(day) - timedelta(days=14)).date().isoformat()
     journal.data["articles"] = {k: v for k, v in journal.data["articles"].items() if v >= threshold}
@@ -122,7 +129,7 @@ def build(config, sources, now, http, journal):
     articles = enrich(list(selected.values()), sources, config, http)
     # Keep today's partially sent plan stable; only suppress completed earlier windows.
     day = end.date().isoformat()
-    stamp = end.isoformat() if config['window'] == 'half_day' else day
+    stamp = end.isoformat() if config['window'] == 'half_day' or config.get('scenario_mode') else day
     sent = journal.data['articles']
     articles = [a for a in articles if a.id not in sent or
                 (sent[a.id] >= stamp and not config.get('exclude_same_window'))]
@@ -200,8 +207,9 @@ def build(config, sources, now, http, journal):
     return report
 
 
-def export_report(report, messages):
-    output = ROOT / "output"
+def export_report(report, messages, output=None):
+    if output is None:
+        output = ROOT / "output"
     write_json(output / "report.json", report)
     text = "\n\n────────\n\n".join(messages)
     (output / "telegram-preview.html").write_text(
