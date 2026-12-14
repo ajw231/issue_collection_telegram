@@ -768,7 +768,9 @@ class Gemini:
             if scenario:
                 data['task'] += (
                     ' HARD VALIDATION: If an article lists sectors, it may ONLY be cited in one of those sectors. '
-                    'Use a displayed @bN passage ID from that same article for evidence.quote, or @title if needed. '
+                    'For evidence.quote copy exactly ONE entry from that article’s quote_labels, e.g. @b1. '
+                    'When only @title is available, cite @title. No @b1 exists for an empty body. '
+                    'Do not include text after a label. If no label is available do not cite the article. '
                     'Use @e1 or the corresponding evidence index for scope_quote. Do not translate any quote. '
                     'Omit repair_ref from all ordinary issues. Before returning, verify that each corrected ref '
                     'occurs on exactly one issue in the original sector, and each discarded ref occurs on none.')
@@ -789,6 +791,8 @@ class Gemini:
                     snippet, catalog[a.id] = indexed_text(a.title[:240], snippet)
                     row = {'id': a.id, 'source': a.source_id, 'title': a.title[:240],
                            'text': snippet, 'scope': a.evidence_scope}
+                    if scenario:
+                        row['quote_labels'] = list(catalog[a.id])
                     if set(eligible) != set(sectors):
                         row['sectors'] = eligible
                 else:

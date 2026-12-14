@@ -10,7 +10,7 @@ from .coverage import TOPICS, configure
 from .edition import deduplicate, render
 from .services import Http, ServiceError, Telegram, collect
 
-VERSION = 'telegram-industry-v7.1'
+VERSION = 'telegram-industry-v7.1.1'
 TOKENS = {'ai': 'TELEGRAM_BOT_TOKEN', 'power': 'POWER_BOT_TOKEN', 'consumer': 'CONSUMER_BOT_TOKEN'}
 SCHEDULES = {
     '0 23 * * *': (8, ('ai', 'power')),
