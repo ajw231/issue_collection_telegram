@@ -1,6 +1,11 @@
 name: Industry Briefing
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'briefing/dispatch.py'
+      - '.github/workflows/briefing.yml'
   workflow_dispatch:
     inputs:
       mode:
@@ -49,6 +54,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Run local checks
+        id: checks
         run: python -m unittest discover -s tests -v
       - name: Pin scheduled window to initial run
         if: github.event_name == 'schedule'
@@ -57,7 +63,25 @@ jobs:
         run: |
           created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
           echo "BRIEFING_CREATED_AT=$created" >> "$GITHUB_ENV"
+      - name: Check bot connections after deployment
+        if: github.event_name == 'push'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          POWER_BOT_TOKEN: ${{ secrets.POWER_BOT_TOKEN }}
+          CONSUMER_BOT_TOKEN: ${{ secrets.CONSUMER_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DAILY_ENABLED: ${{ vars.ENABLE_DAILY == 'true' }}
+        run: |
+          echo "Scheduled delivery enabled = $DAILY_ENABLED"
+          python -m briefing.dispatch check --topic all
+      - name: Preview live sources on explicit deployment request
+        if: "!cancelled() && steps.checks.outcome == 'success' && github.event_name == 'push' && contains(github.event.head_commit.message, '[briefing-preview]')"
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+        run: python -m briefing.dispatch preview --topic all
       - name: Collect and deliver
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           POWER_BOT_TOKEN: ${{ secrets.POWER_BOT_TOKEN }}

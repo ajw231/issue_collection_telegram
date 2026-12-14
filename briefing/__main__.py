@@ -41,15 +41,41 @@ class Journal:
 
     def save(self):
         write_json(self.path, self.data)
-        if self.persist:
-            relative = self.path.relative_to(ROOT).as_posix()
-            for command in (["git", "add", "--", relative],
-                            ["git", "-c", "user.name=issue-briefing-bot", "-c", "user.email=issue-briefing-bot@users.noreply.github.com",
-                             "commit", "-m", "chore: save delivery checkpoint [skip ci]", "--", relative],
-                            ["git", "push", "origin", "HEAD"]):
-                result = subprocess.run(command, cwd=ROOT, capture_output=True)
-                if result.returncode:
-                    raise ServiceError("발송 이력 저장 실패: 저장소 Actions 쓰기 권한을 확인하세요. 자동 전송을 중단합니다")
+        if not self.persist:
+            return
+        relative = self.path.relative_to(ROOT).as_posix()
+        author = ("-c", "user.name=issue-briefing-bot",
+                  "-c", "user.email=issue-briefing-bot@users.noreply.github.com")
+
+        def git(stage, *args, allow_failure=False):
+            # Never log stderr or remote URLs, which may contain credentials.
+            try:
+                result = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, timeout=90,
+                                        env=dict(os.environ, LC_ALL="C", GIT_TERMINAL_PROMPT="0"))
+            except (OSError, subprocess.TimeoutExpired):
+                raise ServiceError(f"발송 이력 저장 실패 · {stage} 실행 불가 또는 시간 초과") from None
+            if result.returncode and not allow_failure:
+                raise ServiceError(f"발송 이력 저장 실패 · {stage}")
+            return result
+
+        ref = git("현재 브랜치 확인", "symbolic-ref", "--quiet", "HEAD").stdout.strip().decode()
+        git("파일 추가", "add", "--", relative)
+        git("커밋", *author, "commit", "-m", "chore: save delivery checkpoint [skip ci]", "--", relative)
+        push = ("push", "--porcelain", "origin", "HEAD:" + ref)
+        result = git("원격 저장", *push, allow_failure=True)
+        if not result.returncode:
+            return
+        # Only retry an explicit non-fast-forward rejection, never a transport or permission error.
+        if not any(line.startswith(b"!\t") and b"[rejected]" in line
+                   and line.endswith((b"(non-fast-forward)", b"(fetch first)"))
+                   for line in result.stdout.splitlines()):
+            raise ServiceError("발송 이력 원격 저장 실패 · 쓰기 권한과 연결 상태를 확인하세요")
+        git("최신 이력 조회", "fetch", "--no-tags", "origin", ref)
+        git("원격 브랜치 이력 불일치", "merge-base", "--is-ancestor", "HEAD^", "FETCH_HEAD")
+        git("동일 발송 이력 변경 감지", "diff", "--quiet", "HEAD^", "FETCH_HEAD", "--", relative)
+        # Replay only this one checkpoint on a descendant of the previous HEAD.
+        git("발송 이력 통합", *author, "rebase", "--no-autostash", "--onto", "FETCH_HEAD", "HEAD^")
+        git("원격 재저장", *push)
 
     def completed(self, key):
         return self.data["deliveries"].get(key, {}).get("status") == "complete"
@@ -57,6 +83,10 @@ class Journal:
     def prepare(self, key, messages):
         hashes = [digest(text) for text in messages]
         record = self.data["deliveries"].get(key)
+        if (record and record.get("status") == "in_progress" and record.get("parts")
+                and all(part == "ready" for part in record["parts"]) and record["hashes"] != hashes):
+            # An explicitly refused first request left no accepted or ambiguous sends.
+            record = None
         if record:
             if record["hashes"] != hashes:
                 raise ServiceError("이 날짜의 부분 발송 내용과 새 결과가 달라 자동 재전송을 중단했습니다. 발송 이력을 확인하세요")

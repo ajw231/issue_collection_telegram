@@ -10,7 +10,7 @@ from .coverage import TOPICS, configure
 from .edition import deduplicate, render
 from .services import Http, ServiceError, Telegram, collect
 
-VERSION = 'telegram-industry-v7.0'
+VERSION = 'telegram-industry-v7.1'
 TOKENS = {'ai': 'TELEGRAM_BOT_TOKEN', 'power': 'POWER_BOT_TOKEN', 'consumer': 'CONSUMER_BOT_TOKEN'}
 SCHEDULES = {
     '0 23 * * *': (8, ('ai', 'power')),
@@ -53,9 +53,10 @@ def client(http, topic):
     return Telegram(http, name)
 
 
-def supplemental(journal, config, sources):
+def supplemental(journal, config, sources, target=None):
     pending = [(k, v) for k, v in journal.data['deliveries'].items()
-               if ':repair:' not in k and v.get('status') == 'complete' and v.get('failed_sectors')]
+               if (target is None or k == target) and ':repair:' not in k
+               and v.get('status') == 'complete' and v.get('failed_sectors')]
     if not pending:
         return None
     key, record = max(pending, key=lambda item: item[0])
@@ -78,30 +79,42 @@ def run_topic(mode, topic, now, http, seen, root):
             bot.pair(os.getenv('PAIR_CODE', '').strip())
         else:
             identity = bot.call('getMe', {})
-            bot.call('getChat', {'chat_id': require_chat()})
-            print(f"{topic} · @{identity['username']} 개인 대화 확인")
+            chat = require_chat()
+            target = bot.call('getChat', {'chat_id': chat})
+            if not isinstance(identity, dict) or not identity.get('is_bot') or not isinstance(target, dict) or str(target.get('id')) != chat:
+                raise ServiceError('봇 또는 대화방 확인 실패')
+            print(f"{topic} · 봇 인증 및 대화방 조회 성공")
         return 0
     sending = mode in ('scheduled', 'send', 'retry_failed')
     journal = Journal(root / '.state' / ('briefing-' + topic + '.json'),
                       sending and os.environ.get('STATE_COMMIT_ENABLED') == 'true')
-    repair = mode == 'retry_failed'
+    start, end = window_for(now, cfg['window'], cfg['cutoff_hour'])
+    base_key = end.isoformat() + '|' + topic
+    repair = mode == 'retry_failed' or (sending and journal.completed(base_key)
+                                        and bool(journal.data['deliveries'][base_key].get('failed_sectors')))
     if repair:
-        plan = supplemental(journal, cfg, sources)
+        plan = supplemental(journal, cfg, sources, None if mode == 'retry_failed' else base_key)
         if not plan:
             print(topic + ' · 보충할 회차 없음')
             return 0
         base_key, now, sources = plan
-    start, end = window_for(now, cfg['window'], cfg['cutoff_hour'])
+        start, end = window_for(now, cfg['window'], cfg['cutoff_hour'])
+        seen.update(journal.data['deliveries'][base_key].get('event_ids', []))
     if mode == 'sources':
         pool, coverage = collect(sources, cfg, start, end, http)
         write_json(output / 'source-health.json', {'window_start': start.isoformat(), 'window_end': end.isoformat(),
                                                  'sources': coverage, 'candidates': len(pool)})
         return int(not any(x['status'] != 'failed' for x in coverage))
-    if not repair:
-        base_key = end.isoformat() + '|' + topic
     key = base_key
     if repair:
         key += ':repair:' + digest('|'.join(sorted(cfg['sectors'])))
+        # A partial supplement may itself have delivered some verified stories.
+        # Keep its checkpoint intact; resume only an unfinished attempt.
+        prefix = key
+        attempt = 1
+        while journal.completed(key):
+            attempt += 1
+            key = prefix + ':' + str(attempt)
     if sending and journal.completed(key):
         previous = journal.data['deliveries'][key]
         seen.update(previous.get('event_ids', []))
@@ -113,15 +126,15 @@ def run_topic(mode, topic, now, http, seen, root):
         bot.call('getChat', {'chat_id': chat})
     report = build(cfg, sources, now, http, journal)
     errors = report['sector_errors']
-    failed = len(errors) == len(cfg['sectors'])
-    report.update(topic=topic, version=VERSION, supplemental=repair,
-                  status='failed' if failed else ('partial' if errors else 'complete'))
     events = {}
     for item in deduplicate(report['issues']):
         fingerprint = digest(' '.join((item['title'] + ' ' + ' '.join(item['summary'])).casefold().split()))
         if fingerprint not in seen:
             events[fingerprint] = item
     report['issues'] = list(events.values())
+    failed = not events and len(errors) == len(cfg['sectors'])
+    report.update(topic=topic, version=VERSION, supplemental=repair,
+                  status='failed' if failed else ('partial' if errors else 'complete'))
     for sector, progress in report.get('sector_progress', {}).items():
         count = sum(issue['sector'] == sector for issue in events.values())
         progress['duplicates_removed'] += progress['selected'] - count
@@ -136,8 +149,9 @@ def run_topic(mode, topic, now, http, seen, root):
         return 1
     if sending:
         articles = {i for issue in events.values() for i in issue['article_ids']}
-        send_once(journal, key, messages, bot, chat, articles, end.isoformat(), errors,
-                  event_ids=list(events), repair_base=base_key if repair else None)
+        count = send_once(journal, key, messages, bot, chat, articles, end.isoformat(), errors,
+                          event_ids=list(events), repair_base=base_key if repair else None)
+        print(f"{topic} · 텔레그램 발송 성공 {count}개 · 검토 미완료 {len(errors)}개 부문", flush=True)
     seen.update(events)
     return int(bool(errors))
 

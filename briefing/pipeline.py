@@ -179,6 +179,12 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                         continue
                     ref = f'repair-{len(pending) + 1}'
                     candidate = repair_candidate(row, sector, selected, ref, problems)
+                    if scenario and not candidate['known_article_ids']:
+                        # No admissible source for this draft. Do not allow the model to
+                        # "correct" the claim by attaching an unrelated replacement.
+                        report.setdefault('filtered_issues', []).append({
+                            'sector': sector, 'stage': 'selection', 'reason': 'no_eligible_source'})
+                        continue
                     pending.append(candidate)
                     report.setdefault('rejected_candidates', []).append({
                         'sector': sector, 'ref': ref, 'title_ko': candidate['title_ko'],
@@ -237,6 +243,7 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
             recovery_candidates = {}
             conflicts = set(unresolved_sectors)
             citation_failures = set()
+            citation_repairs = []
             for sector in sectors:
                 rows = [i for i in audited_raw['issues'] if i['sector'] == sector]
                 if scenario:
@@ -244,15 +251,31 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                             or i['importance'] not in (1, 2)]
                 before = len(report.get('validation_rejections', []))
                 accepted, rejected = validate_stage(rows, list(review.values()), sector, config, report, 'audit')
+                anchors = {a for i in drafts if i['sector'] == sector for a in i['article_ids']}
+                anchors.update(reserves.get(sector, []))
+                discarded = {i for d in pending if d['sector'] == sector
+                             and resolutions.get(d['ref'], {}).get('action') == 'discarded'
+                             for i in d['known_article_ids']}
                 for diagnostic in report['validation_rejections'][before:]:
-                    ref = rows[diagnostic['issue_index'] - 1].get('repair_ref')
+                    row = rows[diagnostic['issue_index'] - 1]
+                    ref = row.get('repair_ref')
                     if ref:
                         diagnostic['repair_ref'] = ref
                         if diagnostic['reason'] in {'원문에 없는 근거', '사업 관련성 근거 확인 실패'}:
                             citation_failures.add(ref)
+                    elif scenario and diagnostic['reason'] in {'원문에 없는 근거', '사업 관련성 근거 확인 실패', '분야가 다른 기사'}:
+                        # Include failed reserve citations even when a sibling issue passed.
+                        ref = f"audit-{len(citation_repairs) + 1}"
+                        candidate = repair_candidate(row, sector, selected, ref, [diagnostic['reason']])
+                        ids = (set(candidate['known_article_ids']) & anchors) - discarded
+                        if ids:
+                            candidate['known_article_ids'] = sorted(ids)
+                            record = {'sector': sector, 'ref': ref, 'outcome': 'still_invalid'}
+                            report.setdefault('repair_results', []).append(record)
+                            citation_repairs.append((candidate, record))
+                            unresolved_sectors.add(sector)
+                            report['sector_errors'][sector] = '검수 원문 인용 확인 실패'
                 report['rejected'] += rejected
-                anchors = {a for i in drafts if i['sector'] == sector for a in i['article_ids']}
-                anchors.update(reserves.get(sector, []))
                 anchored = []
                 unlinked = []
                 for index, item in enumerate(accepted, 1):
@@ -286,12 +309,10 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                 if rows and not anchored:
                     report['sector_errors'][sector] = '검수 결과의 근거 또는 기존 이슈 연결 확인 실패'
                     unresolved_sectors.add(sector)
-                    discarded = {i for d in pending if d['sector'] == sector
-                                 and resolutions.get(d['ref'], {}).get('action') == 'discarded'
-                                 for i in d['known_article_ids']}
                     # Do not revive an explicit discard. Only recheck new, locally grounded
                     # audit rows or an original draft when its final citation was malformed.
-                    options = unlinked + ([d for d in drafts if d['sector'] == sector] if rejected else [])
+                    targeted = any(c['sector'] == sector for c, _ in citation_repairs)
+                    options = unlinked + ([d for d in drafts if d['sector'] == sector] if rejected and not targeted else [])
                     eligible = [i for i in options if not (set(i['article_ids']) & discarded)]
                     if len(eligible) < len(options):
                         conflicts.add(sector)
@@ -299,7 +320,6 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                         recovery_candidates[sector] = eligible
                 audited.extend(anchored)
                 report['sector_progress'][sector]['audited'] = len(anchored)
-            citation_repairs = []
             for candidate in pending:
                 ref, sector = candidate['ref'], candidate['sector']
                 resolution = resolutions.get(ref, {})
@@ -316,7 +336,8 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                 record = {'sector': sector, 'ref': ref, 'outcome': outcome}
                 report.setdefault('repair_results', []).append(record)
                 if outcome == 'still_invalid':
-                    if resolution.get('action') == 'corrected' and ref in citation_failures and candidate['known_article_ids']:
+                    if candidate['known_article_ids'] and (scenario or
+                            (resolution.get('action') == 'corrected' and ref in citation_failures)):
                         citation_repairs.append((candidate, record))
                     else:
                         conflicts.add(sector)
