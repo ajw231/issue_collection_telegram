@@ -2,14 +2,32 @@
   "schema": 1,
   "deliveries": {
     "2026-12-14T19:00:00+09:00|consumer": {
-      "status": "in_progress",
+      "status": "complete",
       "hashes": [
         "3255334c44655ace40656c6c"
       ],
       "parts": [
         "sent"
+      ],
+      "failed_sectors": [],
+      "event_ids": [
+        "ae6fcf8ae44a3f65858ed8e1",
+        "2cbdbae0b635bd1e7c842a58",
+        "a11b082930e5e894b164baef",
+        "7394a0e6b2055d3e11c90add",
+        "57c6f5959373d046291cc65f",
+        "f4f0b44818228047b4514ba8",
+        "16206262f79ba99521f0d6ae"
       ]
     }
   },
-  "articles": {}
+  "articles": {
+    "f400f8786b65a6c9ad2aca4c": "2026-12-14T19:00:00+09:00",
+    "5598e8c5ba5b71446e1d50a9": "2026-12-14T19:00:00+09:00",
+    "081d7a552b196fc071b772c1": "2026-12-14T19:00:00+09:00",
+    "eeae8c9e9454a14bb777903b": "2026-12-14T19:00:00+09:00",
+    "a4a84cdfd00387c4fe2c8ebc": "2026-12-14T19:00:00+09:00",
+    "628e25b2eab0fc95cccc9595": "2026-12-14T19:00:00+09:00",
+    "e04cebed5e4a16bef309d358": "2026-12-14T19:00:00+09:00"
+  }
 }
