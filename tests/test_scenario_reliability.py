@@ -78,6 +78,33 @@ class ScenarioReliability(unittest.TestCase):
         self.assertEqual([x['sector'] for x in report['issues']], ['components'])
         self.assertEqual(report['audit_recovery'][0]['status'], 'partial')
 
+    def test_live_preview_discard_echo_is_not_a_sector_failure(self):
+        a = article('ai_cloud')
+        for with_sibling in [False, True]:
+            rows = [a] + ([article('ai_cloud', 2)] if with_sibling else [])
+            selection = output(['ai_cloud'], rows)
+            selection['issues'][0]['evidence'][0]['quote'] = '@b999'
+            audit = copy.deepcopy(selection)
+            audit['repair_resolutions'] = [{'ref': 'repair-1', 'action': 'discarded', 'reason': 'unsupported'}]
+            report, _ = self.simulate(rows, [selection, audit])
+            self.assertFalse(report['sector_errors'])
+            self.assertEqual([i['article_ids'] for i in report['issues']], [[r.id] for r in rows[1:]])
+            self.assertEqual(report['model_attempts'], 2)
+            self.assertIn('discarded_draft_repeated', [x['reason'] for x in report['filtered_issues']])
+
+    def test_headline_labels_are_exact_and_never_substitute_for_body(self):
+        a = article('ai_cloud')
+        a.text = ''
+        a.evidence_scope = 'headline'
+        raw = output(['ai_cloud'], [a])
+        raw['issues'][0]['evidence'][0]['quote'] = '@title'
+        report, http = self.simulate([a], [raw, raw])
+        self.assertEqual(report['issues'][0]['label'], '제목만 확인')
+        self.assertNotIn('매출 증가', str(report['issues'][0]['summary']))
+        for call in http.json.call_args_list:
+            data = json.loads(call.args[2]['contents'][0]['parts'][0]['text'])
+            self.assertEqual(data['articles'][0]['quote_labels'], ['@title'])
+
     def test_dec13_power_wrong_sector_is_not_an_unanchored_repair(self):
         sectors = ['power', 'batteries']
         a, b = article('power'), article('batteries')

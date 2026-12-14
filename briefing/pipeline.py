@@ -31,6 +31,27 @@ def source_available(sector, sources, coverage):
                any(q['sector'] == sector and q['status'] == 'ok' for q in row.get('sector_searches', []))) for row in coverage)
 
 
+def eligible_audit_rows(rows, anchors, discarded, sector, report):
+    """A rejected draft cannot re-enter as an ordinary, unreferenced audit issue."""
+    kept = []
+    for row in rows:
+        if row.get('repair_ref'):
+            # Only a paired correction can pass the independent checks below.
+            kept.append(row)
+            continue
+        evidence = row.get('evidence')
+        ids = {e['article_id'] for e in evidence if isinstance(e, dict)
+               and isinstance(e.get('article_id'), str)} if isinstance(evidence, list) else set()
+        if not anchors or (ids & discarded and not ids & anchors):
+            report['rejected'] += 1
+            report.setdefault('filtered_issues', []).append({
+                'sector': sector, 'stage': 'audit',
+                'reason': 'discarded_draft_repeated' if ids & discarded else 'no_ordinary_anchor'})
+            continue
+        kept.append(row)
+    return kept
+
+
 def recover_audit_candidates(config, report, model, evidence, candidates, citation_repairs, audited, unresolved, conflicts):
     """Spend one grouped recovery call on grounded new drafts and attempted citation repairs."""
     if not config.get('audit_recovery_groups') or not (candidates or citation_repairs):
@@ -249,13 +270,15 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                 if scenario:
                     rows = [i for i in rows if type(i.get('importance')) is not int
                             or i['importance'] not in (1, 2)]
-                before = len(report.get('validation_rejections', []))
-                accepted, rejected = validate_stage(rows, list(review.values()), sector, config, report, 'audit')
                 anchors = {a for i in drafts if i['sector'] == sector for a in i['article_ids']}
                 anchors.update(reserves.get(sector, []))
                 discarded = {i for d in pending if d['sector'] == sector
                              and resolutions.get(d['ref'], {}).get('action') == 'discarded'
                              for i in d['known_article_ids']}
+                if scenario:
+                    rows = eligible_audit_rows(rows, anchors, discarded, sector, report)
+                before = len(report.get('validation_rejections', []))
+                accepted, rejected = validate_stage(rows, list(review.values()), sector, config, report, 'audit')
                 for diagnostic in report['validation_rejections'][before:]:
                     row = rows[diagnostic['issue_index'] - 1]
                     ref = row.get('repair_ref')
