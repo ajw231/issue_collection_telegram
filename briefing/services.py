@@ -7,13 +7,14 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlparse, urlencode
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.robotparser import RobotFileParser
 
 from .core import Article, KST, article_text, candidate_sectors, canonical_url, clean, digest, domain_allowed, feed_entries, merge_candidate, origin_for, relevant_sectors, validate_issues
-from .model_response import REVIEW_REASONS, api_error_diagnostics, basic_schema, group_schema, parse_response, sector_review_rows
+from .model_response import REVIEW_REASONS, api_error_diagnostics, basic_schema, group_schema, isolate_repairs, parse_response, sector_review_rows
 from .grounding import expand_refs, indexed_text
 
 
@@ -31,19 +32,43 @@ class DeliveryUncertain(ServiceError):
     pass
 
 
+class TelegramRateLimit(ServiceError):
+    """Retain only the wait time from an explicit flood-control rejection."""
+    def __init__(self, reply):
+        super().__init__("HTTP 429")
+        self.retry_after = None
+        if isinstance(reply, dict) and reply.get("ok") is False and reply.get("error_code") == 429:
+            params = reply.get("parameters")
+            delay = params.get("retry_after") if isinstance(params, dict) else None
+            if type(delay) is int and 1 <= delay <= 30:
+                self.retry_after = delay
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
 
 class Http:
-    def __init__(self, timeout=18):
+    def __init__(self, timeout=18, public_cache=None):
         self.timeout = timeout
+        self.public_cache = public_cache
         self.opener = build_opener(NoRedirect())
         self.robots = {}
         self.user_agent = "PersonalIssueBrief/1.0"
 
     def fetch(self, url, domains, payload=None, headers=None, timeout=None):
+        if self.public_cache is not None and payload is None and not headers:
+            key = (url, tuple(sorted(domains)))
+            if key in self.public_cache:
+                return self.public_cache[key]
+            result = self._fetch(url, domains, payload, headers, timeout)
+            if len(self.public_cache) < 512 and len(result[0]) <= 512_000:
+                self.public_cache[key] = result
+            return result
+        return self._fetch(url, domains, payload, headers, timeout)
+
+    def _fetch(self, url, domains, payload, headers, timeout):
         original_host = urlparse(url).hostname
         for _ in range(6):
             if not domain_allowed(url, domains) or urlparse(url).scheme != "https" or urlparse(url).username or urlparse(url).port not in (None, 443):
@@ -68,6 +93,15 @@ class Http:
                     error.close()
                     continue
                 # Never print request URLs or bodies: Telegram URLs contain the bot token.
+                if error.code == 429 and urlparse(url).hostname == "api.telegram.org":
+                    try:
+                        raw = error.read(4097)
+                        reply = json.loads(raw) if len(raw) <= 4096 else None
+                    except (ValueError, RecursionError, OSError, HTTPException):
+                        reply = None
+                    finally:
+                        error.close()
+                    raise TelegramRateLimit(reply) from None
                 diagnostics = None
                 try:
                     if urlparse(url).hostname == 'generativelanguage.googleapis.com':
@@ -79,7 +113,7 @@ class Http:
                 if diagnostics is not None:
                     raise ApiHttpError(error.code, diagnostics) from None
                 raise ServiceError(f"HTTP {error.code}") from None
-            except (URLError, TimeoutError, OSError):
+            except (URLError, TimeoutError, OSError, HTTPException):
                 raise ServiceError("네트워크 연결 또는 응답 시간 초과") from None
         raise ServiceError("리디렉션 횟수 초과")
 
@@ -172,7 +206,7 @@ def _collect_sequential(source_list, config, start, end, http):
 
 def collect(source_list, config, start, end, http):
     def one(source):
-        client = Http(http.timeout) if type(http) is Http else http
+        client = Http(http.timeout, http.public_cache) if type(http) is Http else http
         return _collect_sequential([source], config, start, end, client)
     merged, coverage = {}, []
     with ThreadPoolExecutor(max_workers=6) as pool:
@@ -199,6 +233,20 @@ def collect(source_list, config, start, end, http):
     return list(merged.values()), coverage
 
 
+def company_search_groups(leaders, language):
+    """Search four issuers at a time so a busy issuer cannot crowd out the entire list."""
+    for start in range(0, len(leaders), 4):
+        terms = []
+        for aliases in leaders[start:start + 4]:
+            localized = [name for name in aliases if bool(re.search('[가-힣]', name)) == (language == 'ko')]
+            if language == 'ko':
+                # Korean articles often use Latin abbreviations such as AWS or TSMC.
+                localized.extend(name for name in aliases if name.isascii() and name.isupper())
+            terms.extend(localized or aliases[:1])
+        if terms:
+            yield list(dict.fromkeys(terms))
+
+
 def discover_sectors(source_list, config, start, end, http):
     jobs = []
     for sector, details in config['sectors'].items():
@@ -207,18 +255,24 @@ def discover_sectors(source_list, config, start, end, http):
             if publishers:
                 if config.get('screening_mode') == 'contextual':
                     for lane, terms in details['discovery_queries'][language].items():
-                        jobs.append((sector, details, language, publishers, lane, terms))
+                        if config.get('scenario_mode') and lane == 'company' and details.get('leaders'):
+                            for group in company_search_groups(details['leaders'], language):
+                                jobs.append((sector, details, language, publishers, lane, group))
+                        elif terms:
+                            jobs.append((sector, details, language, publishers, lane, terms))
                 else:
                     jobs.append((sector, details, language, publishers, 'industry', details['search_terms'][language]))
     def one(job):
         sector, details, language, publishers, lane, terms = job
-        client = Http(http.timeout) if type(http) is Http else http
+        client = Http(http.timeout, http.public_cache) if type(http) is Http else http
         domains = sorted({d for s in publishers for d in s['domains']})
         # Curated company and product names, never arbitrary feed text, form discovery queries.
         query = '(' + ' OR '.join('"' + term.replace('"', '') + '"' for term in terms) + ') ('
         query += ' OR '.join('site:' + d for d in domains) + ') when:2d'
         status = {'sector': sector, 'language': language, 'lane': lane, 'source_ids': [s['id'] for s in publishers],
                   'status': 'failed', 'usable': 0}
+        if config.get('scenario_mode') and lane == 'company':
+            status['company_terms'] = terms
         articles = []
         queries = [query]
         if config.get('screening_mode') == 'contextual' and lane in ('industry', 'policy'):
@@ -255,7 +309,7 @@ def discover_sectors(source_list, config, start, end, http):
         status['usable'] = len(articles)
         return articles, status
     found, statuses = {}, []
-    with ThreadPoolExecutor(max_workers=6) as workers:
+    with ThreadPoolExecutor(max_workers=3 if config.get('scenario_mode') else 6) as workers:
         for articles, status in workers.map(one, jobs):
             for a in articles:
                 if a.url in found:
@@ -292,7 +346,7 @@ def enrich(articles, source_list, config, http):
     for article in articles:
         grouped.setdefault(article.source_id, []).append(article)
     def one(group):
-        client = Http(http.timeout) if type(http) is Http else http
+        client = Http(http.timeout, http.public_cache) if type(http) is Http else http
         return _enrich_sequential(group, source_list, config, client)
     with ThreadPoolExecutor(max_workers=6) as pool:
         return [article for group in pool.map(one, grouped.values()) for article in group]
@@ -309,7 +363,7 @@ def collect_corroboration(issues, pool, source_list, config, sector, start, end,
     """Find candidate counterparts. Discovery/title overlap is never proof of corroboration."""
     lookup = {a.id: a for a in pool}
     additions, diagnostics = {}, []
-    for issue in issues[:config['max_issues_per_sector']]:
+    for issue in issues[:config.get('max_issues_per_sector')]:
         seeds = [lookup[i] for i in issue['article_ids'] if i in lookup]
         if not seeds:
             continue
@@ -326,7 +380,7 @@ def collect_corroboration(issues, pool, source_list, config, sector, start, end,
         row = {'title': issue['title'], 'pool_matches': len(existing), 'discovered': 0, 'status': 'pool_only'}
         # Search only curated publishers, in the same news window, with sanitized title terms.
         domains = sorted({d for s in other_sources for d in s['domains']})
-        if len(terms) < 2 or not domains:
+        if len(terms) < 2 or not domains or (config.get('scenario_mode') and len(existing) >= 2):
             diagnostics.append(row)
             continue
         query = ' '.join(terms[:4]) + ' (' + ' OR '.join('site:' + d for d in domains) + ') when:2d'
@@ -362,7 +416,7 @@ Use only supplied evidence. Do not use prior knowledge to invent news, numbers, 
 No investment recommendations, causal speculation, beneficiary lists or your own analysis.
 Facts, company claims, estimates, bill proposals, passed laws, effective laws, capex plans and actual spending are distinct.
 Group duplicate reporting of the SAME event; do not group unrelated news because they name the same company.
-Report important positive AND negative developments. Include each distinct supported business update up to the sector limit. Exclude promotional copy, routine personnel news and stock-price-only news.
+Report important positive AND negative developments. Include each distinct supported material update. Exclude promotional copy, routine personnel news and stock-price-only news.
 Prioritize demand/supply, sales, earnings, guidance, capacity, capital spending, regulation and measurable adoption/trends.
 Awards, ceremonies and CSR are not material industry developments by themselves. Consumer excludes insurance, pensions and banking disputes.
 Do not favor a publisher just because its full text is longer. Include material domestic AND overseas events when the evidence supports them.
@@ -427,7 +481,8 @@ class Gemini:
                      "generationConfig": dict(generation)},
                     {"x-goog-api-key": key}, timeout=100)
             except ServiceError as error:
-                transient = str(error) in {"HTTP 502", "HTTP 503", "HTTP 504"}
+                transient = str(error) in {"HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504",
+                                           "네트워크 연결 또는 응답 시간 초과"}
                 envelope_error = str(error) == 'JSON 응답 해석 실패'
                 code = re.fullmatch(r'HTTP (\d{3})', str(error))
                 diagnostics = error.diagnostics if isinstance(error, ApiHttpError) else {}
@@ -592,9 +647,8 @@ class Gemini:
              'importance': 3, 'comparison': 'single|same_fact|related|conflict', 'evidence': [
                  {'article_id': 'supplied ID', 'quote': 'EXACT source substring, 12-200 characters',
                   'origin_group': 'original report or common press release identifier'}]}]}
+        scenario = config.get('scenario_mode')
         task = ('Review EVERY supplied sector and return reviewed_sectors listing all of them, including sectors with no material issue. '
-                'Select at most max_issues in total and at most per_sector per sector. Return every qualifying distinct event up to these limits; zero is correct only when none qualify. '
-                'The scope of each sector is independent: memory, power and batteries DO NOT require an AI or data-center link. '
                 'Classify each event into its most specific sector, only once; company-name hits can concern an unrelated business. '
                 'Prioritize new demand/supply, prices, capacity, earnings/guidance, policy and measurable consumption trends. '
                 'Compare available outlets and official sources. Reprints are not independent sources. '
@@ -602,16 +656,41 @@ class Gemini:
                 'Never infer body facts from a headline. Exclude awards/ceremonies/CSR and finance-consumer disputes. '
                 'Travel/leisure concerns commercial demand, supply, tourism, bookings and earnings; exclude leader/diplomatic travel or special flights without a concrete commercial industry change.')
         data = {'task': task, 'sectors': {s: {'name': config['sectors'][s]['name'], 'scope': config['sectors'][s]['scope']} for s in sectors},
-                'max_issues': max_issues, 'per_sector': config['max_issues_per_sector'], 'schema': schema}
+                'schema': schema}
+        if scenario:
+            for s in sectors:
+                data['sectors'][s]['leaders'] = [entry[0] for entry in config['sectors'][s]['leaders']]
+            data['task'] += (
+                ' Report every distinct material fact that confirms, weakens, reverses or changes the timing of a sector scenario. '
+                'No quota. A meaningful new observation confirming a sustained trend qualifies, including unchanged guidance '
+                'in a new report. Reject repeated commentary, recycled numbers, generic product PR and routine price moves. '
+                'Weigh industry, policy, demand signals and company events independently. Include smaller firms outside the '
+                'leaders list when their contracts, cancellations, utilization, capacity, customer wins, sales, bookings or '
+                'distribution reveal an industry change. A single reliable source can qualify. '
+                'For company-specific decisions set event_type=company and include the company or brand in the Korean title. '
+                'For emerging commercial trends use demand. Preserve magnitude, period and units when reported. '
+                'Use the scenario as a selection question only. Output reported facts without opinions or impact forecasts. '
+                'Route compute purchases, AI economics and server hardware to ai only. Grid approvals, utility CapEx, '
+                'generation, electricity supply and ESS belong to power only. Split a joint announcement only when '
+                'it contains independently evidenced developments. This edition is ' + config['topic'] + '. '
+                'Score 1=irrelevant, 2=routine, 3=material confirmation or change, 4=major, 5=structural. '
+                'Include every qualifying event scoring 3 or higher, even with multiple developments in the same sector. '
+                'An empty list is valid when the evidence contains no material updates. ')
+        else:
+            data.update(max_issues=max_issues, per_sector=config['max_issues_per_sector'])
+            data['task'] += (' Select at most max_issues in total and at most per_sector per sector. '
+                             'The scope of each sector is independent: memory, power and batteries DO NOT require an AI or data-center link. ')
         contextual = config.get('screening_mode') == 'contextual'
         if contextual:
-            data['target_per_sector'] = [config.get('target_min_issues_per_sector', 3), config['max_issues_per_sector']]
+            if not scenario:
+                data['target_per_sector'] = [config.get('target_min_issues_per_sector', 3), config['max_issues_per_sector']]
+                data['task'] += (' Review all sectors independently; aim for 3-5 DISTINCT substantive updates in EACH. '
+                                 'Draft each event scoring 2 or more, highest scores first up to per_sector. A single reliable report qualifies. '
+                                 'Importance: 1=promotion/noise, 2=useful concrete business/industry update, 3=material, 4=major, 5=structural. ')
             data['task'] += (
                 ' CONTEXTUAL SCREENING: inputs are broad publisher feeds and company/industry/policy discovery, NOT preclassified news. '
                 'Decide relevance from the actual business activity and event in the supplied title/text. Routing sectors and search lanes are hints, NOT proof. '
-                'Review all sectors independently; aim for 3-5 DISTINCT substantive updates in EACH, including incremental industry developments, '
-                'For each sector, first inventory distinct events about orders, capacity, prices, sales, earnings or policy. Draft each event scoring 2 or more, highest scores first up to per_sector. A single reliable report qualifies. Do not stop after finding one issue. Do not combine unrelated events. '
-                'Importance: 1=promotion/noise, 2=useful concrete business/industry update, 3=material, 4=major, 5=structural. '
+                'For each sector inventory distinct events about orders, capacity, prices, sales, earnings or policy. Do not combine unrelated events. '
                 'Company names and ambiguous words NEVER establish relevance: circulating Bitcoin supply is NOT merchandise distribution/retail; '
                 'retail investor trading is NOT retail sales; food packaging is NOT semiconductor packaging; AI transformers are NOT electrical equipment. '
                 'Exclude crypto/stock-price-only news unless the actual event changes the sector business itself, with explicit source evidence. '
@@ -625,7 +704,7 @@ class Gemini:
                 'Use unclear when the exact stage is not supported; mention uncertainty in the summary. '
                 'Return one sector_reviews entry per sector with relevant_ids of actually relevant supplied candidates and reason '
                 'target_met|few_relevant|duplicate_events|insufficient_evidence|no_material_update. These are review judgements, not proof of complete market coverage. '
-                'Never pad the target with unrelated news, duplicate events or older stories. Use 1-2 concise Korean summary sentences per issue.')
+                'Exclude unrelated news, duplicate events and older stories. Use 1-2 concise Korean summary sentences per issue.')
             schema['issues'][0].update(scope_quote='EXACT source substring establishing business subject',
                                        event_type='company|industry|demand|policy', policy_stage='not_policy or supported policy stage')
             schema['sector_reviews'] = [{'sector': 'allowed sector', 'relevant_ids': ['actually relevant supplied ID'],
@@ -686,6 +765,13 @@ class Gemini:
                                  'establishes the sector. Discard the draft explicitly if the available passages do not support it.')
             data['task'] += (' Article source values reference source_catalog. When an article omits sectors, all supplied sectors are eligible '
                              'for content-based review; eligibility is not a classification. Classify by the business event, not by publisher name.')
+            if scenario:
+                data['task'] += (
+                    ' HARD VALIDATION: If an article lists sectors, it may ONLY be cited in one of those sectors. '
+                    'Use a displayed @bN passage ID from that same article for evidence.quote, or @title if needed. '
+                    'Use @e1 or the corresponding evidence index for scope_quote. Do not translate any quote. '
+                    'Omit repair_ref from all ordinary issues. Before returning, verify that each corrected ref '
+                    'occurs on exactly one issue in the original sector, and each discarded ref occurs on none.')
         # Long URLs never enter the prompt. Keep every chosen sector, shorten excerpts together.
         for excerpt_limit in (1000, 750, 500, 300, 160, 0):
             data['articles'] = []
@@ -714,7 +800,26 @@ class Gemini:
                 break
         else:
             raise ServiceError('입력 예산 초과: 기사 수 또는 요약 길이를 줄여야 합니다')
-        result = self.ask(prompt, response_schema=group_schema(sectors, max_issues, rejected_drafts, contextual=contextual))
+        result = self.ask(prompt, response_schema=group_schema(sectors, None if scenario else max_issues, rejected_drafts, contextual=contextual))
+        if scenario and isinstance(result.get('issues'), list):
+            stage = 'selection' if drafts is None else 'audit'
+            # Only the per-sector review and anchored evidence establish coverage.
+            # A malformed redundant summary list cannot invalidate other sectors.
+            declared = result.get('reviewed_sectors')
+            if (not isinstance(declared, list) or any(not isinstance(s, str) for s in declared)
+                    or sorted(declared) != sorted(sectors)):
+                self.review_diagnostics.append({'stage': stage, 'invalid_reviewed_sectors': True})
+            valid = [i for i in result['issues'] if isinstance(i, dict) and i.get('sector') in sectors]
+            dropped = len(result['issues']) - len(valid)
+            result['issues'] = valid
+            invalid, unknown = isolate_repairs(result, rejected_drafts or [])
+            if invalid or dropped or unknown:
+                self.review_diagnostics.append({'stage': stage, 'invalid_repairs': invalid,
+                                                'invalid_sector_rows': dropped, 'unknown_refs': unknown})
+                print(f'검수 연결 점검 · 미확인 초안 {len(invalid)}건 · 잘못된 부문·참조 {dropped + unknown}건', flush=True)
+            expand_refs(result['issues'], catalog, required_passages)
+            self.read_sector_reviews(result, articles, sectors, config, stage)
+            return result
         if (not isinstance(result.get('issues'), list) or not isinstance(result.get('reviewed_sectors'), list)
                 or any(not isinstance(s, str) for s in result['reviewed_sectors'])
                 or len(result['reviewed_sectors']) != len(sectors)
@@ -751,22 +856,39 @@ class Gemini:
 
 
 class Telegram:
-    def __init__(self, http):
+    def __init__(self, http, token_name="TELEGRAM_BOT_TOKEN"):
         self.http = http
-        self.token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+        self.token = os.getenv(token_name, "").strip()
         if not self.token:
-            raise ServiceError("TELEGRAM_BOT_TOKEN Secret이 없습니다")
+            raise ServiceError(token_name + " Secret이 없습니다")
 
     def call(self, method, payload):
-        try:
-            result = self.http.json(f"https://api.telegram.org/bot{self.token}/{method}", ["api.telegram.org"], payload)
-        except ServiceError as error:
-            if method == "sendMessage" and not str(error).startswith("HTTP 4"):
-                raise DeliveryUncertain("전송 결과 불명확: 중복 방지를 위해 자동 재전송을 중단했습니다") from None
-            raise ServiceError("Telegram: " + str(error)) from None
-        if not result.get("ok"):
-            raise ServiceError("텔레그램 요청 거절 (봇 시작 여부와 대화방 번호 확인)")
-        return result["result"]
+        read_only = method in ("getMe", "getChat") or (method == "getUpdates" and "offset" not in payload)
+        for attempt in range(2):
+            try:
+                result = self.http.json(f"https://api.telegram.org/bot{self.token}/{method}", ["api.telegram.org"], payload)
+                if isinstance(result, dict) and result.get("ok") is False:
+                    code = result.get("error_code")
+                    if code == 429:
+                        raise TelegramRateLimit(result)
+                    if type(code) is int and 400 <= code <= 599:
+                        raise ServiceError(f"HTTP {code}")
+                if not isinstance(result, dict) or result.get("ok") is not True or result.get("result") is None:
+                    raise ServiceError("Telegram 응답 형식 오류")
+                return result["result"]
+            except ServiceError as error:
+                # A rejected write can be repeated only when Telegram explicitly tells us to wait.
+                delay = error.retry_after if isinstance(error, TelegramRateLimit) else None
+                if read_only and str(error) in {"HTTP 408", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504",
+                                              "네트워크 연결 또는 응답 시간 초과", "JSON 응답 해석 실패", "Telegram 응답 형식 오류"}:
+                    delay = 2
+                if attempt == 0 and delay:
+                    print(f"Telegram {method} 일시 오류로 {delay}초 뒤 한 번 재시도합니다", flush=True)
+                    time.sleep(delay)
+                    continue
+                if method == "sendMessage" and (str(error) == "HTTP 408" or not str(error).startswith("HTTP 4")):
+                    raise DeliveryUncertain("전송 결과 불명확: 중복 방지를 위해 자동 재전송을 중단했습니다") from None
+                raise ServiceError("Telegram: " + str(error)) from None
 
     def send(self, chat_id, text):
         return self.call("sendMessage", {"chat_id": chat_id, "text": text, "parse_mode": "HTML", "link_preview_options": {"is_disabled": True}})

@@ -16,6 +16,43 @@ BLOCK_REASONS = frozenset({'SAFETY', 'OTHER', 'BLOCKLIST', 'PROHIBITED_CONTENT',
 REVIEW_REASONS = ('target_met', 'few_relevant', 'duplicate_events', 'insufficient_evidence', 'no_material_update')
 
 
+def isolate_repairs(result, candidates):
+    """Quarantine inconsistent repair pairs. Never guess a ref from position or title."""
+    expected = {d['ref']: d['sector'] for d in candidates}
+    decisions = {ref: [] for ref in expected}
+    linked = {ref: [] for ref in expected}
+    raw = result.get('repair_resolutions')
+    for row in raw if isinstance(raw, list) else ():
+        ref = row.get('ref') if isinstance(row, dict) else None
+        if isinstance(ref, str) and ref in decisions:
+            decisions[ref].append(row)
+    ordinary = []
+    unknown = 0
+    for issue in result['issues']:
+        ref = issue.get('repair_ref')
+        if ref is None or ref == '':
+            ordinary.append(issue)
+        elif isinstance(ref, str) and ref in linked:
+            linked[ref].append(issue)
+        else:
+            unknown += 1
+    exclusions = ('out_of_scope', 'not_material', 'duplicate', 'unsupported', 'cannot_match_source')
+    valid, invalid = [], []
+    for ref, sector in expected.items():
+        rows, issues = decisions[ref], linked[ref]
+        decision = rows[0] if len(rows) == 1 else {}
+        if (decision.get('action') == 'corrected' and decision.get('reason') == 'corrected'
+                and len(issues) == 1 and issues[0]['sector'] == sector):
+            ordinary.extend(issues)
+        elif not (decision.get('action') == 'discarded' and decision.get('reason') in exclusions and not issues):
+            invalid.append(ref)
+            continue
+        valid.append(decision)
+    result['issues'] = ordinary
+    result['repair_resolutions'] = valid
+    return invalid, unknown
+
+
 def sector_review_rows(raw, sectors, articles):
     """Keep only supplied, sector-eligible candidate IDs. Report metadata defects separately."""
     groups = {s: [] for s in sectors}
@@ -226,8 +263,10 @@ def group_schema(sectors, max_issues, rejected_drafts=None, contextual=False):
     result = obj({
         'reviewed_sectors': {'type': 'array', 'items': enum(sectors),
                              'minItems': len(sectors), 'maxItems': len(sectors)},
-        'issues': {'type': 'array', 'items': issue, 'maxItems': max_issues},
+        'issues': {'type': 'array', 'items': issue},
     })
+    if max_issues is not None:
+        result['properties']['issues']['maxItems'] = max_issues
     if contextual:
         for name in ('scope_quote', 'event_type', 'policy_stage'):
             issue['properties'][name] = {'type': 'string'}

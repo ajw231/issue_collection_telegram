@@ -23,8 +23,10 @@ def window_for(now: datetime, mode="rolling_0700", cutoff_hour=7):
         end = now.replace(hour=cutoff_hour, minute=0, second=0, microsecond=0)
         if now < end:
             end -= timedelta(days=1)
-    elif mode == "half_day":
-        end = now.replace(hour=19 if now.hour >= 19 else 7, minute=0, second=0, microsecond=0)
+    elif mode in ("half_day", "twice_daily"):
+        morning = 7 if mode == "half_day" else cutoff_hour
+        evening = morning + 12
+        end = now.replace(hour=evening if now.hour >= evening else morning, minute=0, second=0, microsecond=0)
         if now < end:
             end -= timedelta(hours=12)
         return end - timedelta(hours=12), end
@@ -319,6 +321,17 @@ def choose_candidates(articles, sector, limit, primary_sources=None):
     return selected
 
 
+def review_company(article, leaders):
+    """Treat brand names and both language variants as a single issuer for sampling."""
+    for excerpt in (article.title, article.text[:600]):
+        if not excerpt:
+            continue
+        for aliases in leaders:
+            if any(keyword_matches(name, excerpt) for name in aliases):
+                return aliases[0]
+    return None
+
+
 def choose_review_candidates(articles, sector, config, primary_sources=None):
     limit = config['max_candidates_per_sector']
     if config.get('screening_mode') != 'contextual':
@@ -327,9 +340,19 @@ def choose_review_candidates(articles, sector, config, primary_sources=None):
     details = config['sectors'][sector]
     terms = [*details.get('companies', []), *details.get('keywords', [])]
     buckets = {lane: [] for lane in ('policy', 'industry', 'company', 'specialist', 'context')}
+    leaders = details.get('leaders', []) if config.get('scenario_mode') else []
+    companies = {}
     background = []
     for article in eligible:
         lanes = article.discovery.get(sector, [])
+        leader = review_company(article, leaders) if leaders else None
+        if leader:
+            # A separate queue per issuer gives thinly covered firms a first pass.
+            # Policy announcements also participate in the policy queue.
+            companies.setdefault(leader, []).append(article)
+            if 'policy' in lanes:
+                buckets['policy'].append(article)
+            continue
         matched = [lane for lane in buckets if lane in lanes]
         if not matched:
             excerpt = article.title + ' ' + article.text[:600]
@@ -341,7 +364,8 @@ def choose_review_candidates(articles, sector, config, primary_sources=None):
         else:
             background.append(article)
 
-    queues = [iter(choose_candidates(rows, sector, len(rows), primary_sources)) for rows in buckets.values()]
+    queues = [iter(choose_candidates(rows, sector, len(rows), primary_sources))
+              for rows in (*buckets.values(), *companies.values())]
     focused, seen = [], set()
     while queues and len(focused) < limit:
         remaining = []
@@ -472,14 +496,14 @@ def validate_issues(raw, articles, sector, config, diagnostics=None):
                 reason = str(error) if str(error) in reasons else '요약 필드 누락 또는 형식 오류'
                 diagnostics.append({'sector': sector, 'issue_index': index, 'reason': reason})
     accepted.sort(key=lambda x: x["importance"], reverse=True)
-    return accepted[:config["max_issues_per_sector"]], rejected
+    return accepted[:config.get("max_issues_per_sector")], rejected
 
 
 def diversify_issues(issues, limit):
     """Prefer another qualified outlet/region at equal importance; never invent coverage."""
     pending = list(issues)
     selected, used_sources, used_regions = [], set(), set()
-    while pending and len(selected) < limit:
+    while pending and (limit is None or len(selected) < limit):
         def priority(item):
             names = {source['name'] for source in item['sources']}
             regions = {source.get('region', '') for source in item['sources']}

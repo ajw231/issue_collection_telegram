@@ -40,7 +40,7 @@ def recover_audit_candidates(config, report, model, evidence, candidates, citati
     counts = {}
     for candidate, outcome in citation_repairs:
         sector = candidate['sector']
-        if counts.get(sector, 0) >= config['max_issues_per_sector']:
+        if config.get('max_issues_per_sector') and counts.get(sector, 0) >= config['max_issues_per_sector']:
             conflicts.add(sector)
             continue
         ref = f'repair-{len(batch) + 1}'
@@ -53,7 +53,7 @@ def recover_audit_candidates(config, report, model, evidence, candidates, citati
             ids = set(issue['article_ids'])
             if ids & seen:
                 continue
-            if counts.get(sector, 0) >= config['max_issues_per_sector']:
+            if config.get('max_issues_per_sector') and counts.get(sector, 0) >= config['max_issues_per_sector']:
                 conflicts.add(sector)
                 continue
             batch.append({'sector': sector, 'ref': 'repair-' + str(len(batch) + 1),
@@ -139,7 +139,8 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                 for a in chosen[sector]:
                     picked_for.setdefault(a.id, []).append(sector)
             selected = [replace(a, sectors=picked_for[a.id]) for a in selected]
-        maximum = min(group_details['max_issues'], len(sectors) * config['max_issues_per_sector'])
+        scenario = config.get('scenario_mode', False)
+        maximum = None if scenario else min(group_details['max_issues'], len(sectors) * config['max_issues_per_sector'])
         try:
             print(group_details['name'] + ' 부문별 선정·요약 중...', flush=True)
             raw = model.group_request(selected, sectors, config, maximum)
@@ -153,7 +154,8 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                 if not sectors:
                     continue
                 selected = [a for a in selected if any(s in a.sectors for s in sectors)]
-                maximum = min(maximum, len(sectors) * config['max_issues_per_sector'])
+                if maximum is not None:
+                    maximum = min(maximum, len(sectors) * config['max_issues_per_sector'])
             drafts, pending, unresolved_sectors = [], [], set()
             for sector in sectors:
                 rows = [i for i in raw['issues'] if i['sector'] == sector]
@@ -171,12 +173,18 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                     if any(p in {'여행업과 무관한 정치행사 이동', '금융소비자 이슈 제외', '소비재 범위 밖 이슈', '소비재와 무관한 가상자산 시황'} for p in problems):
                         report.setdefault('filtered_issues', []).append({'sector': sector, 'stage': 'selection', 'reason': 'out_of_scope'})
                         continue
-                    if len(pending) >= maximum:
+                    if maximum is not None and len(pending) >= maximum:
                         unresolved_sectors.add(sector)
                         report['sector_errors'][sector] = '탈락 초안 재검토 개수 상한 도달'
                         continue
                     ref = f'repair-{len(pending) + 1}'
                     candidate = repair_candidate(row, sector, selected, ref, problems)
+                    if scenario and not candidate['known_article_ids']:
+                        # No admissible source for this draft. Do not allow the model to
+                        # "correct" the claim by attaching an unrelated replacement.
+                        report.setdefault('filtered_issues', []).append({
+                            'sector': sector, 'stage': 'selection', 'reason': 'no_eligible_source'})
+                        continue
                     pending.append(candidate)
                     report.setdefault('rejected_candidates', []).append({
                         'sector': sector, 'ref': ref, 'title_ko': candidate['title_ko'],
@@ -205,11 +213,11 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                 for row in raw.get('sector_reviews', []):
                     sector = row['sector']
                     drafted = sum(d['sector'] == sector for d in drafts)
-                    if drafted >= config['target_min_issues_per_sector']:
+                    if not scenario and drafted >= config['target_min_issues_per_sector']:
                         continue
                     ids = [i for i in dict.fromkeys(row['relevant_ids']) if i not in occupied and i in by_id]
                     if ids:
-                        reserves[sector] = ids[:config['max_issues_per_sector'] - drafted]
+                        reserves[sector] = ids if scenario else ids[:config['max_issues_per_sector'] - drafted]
             if not drafts and not pending and not reserves:
                 continue
             review = {a.url: a for a in selected}
@@ -235,19 +243,39 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
             recovery_candidates = {}
             conflicts = set(unresolved_sectors)
             citation_failures = set()
+            citation_repairs = []
             for sector in sectors:
                 rows = [i for i in audited_raw['issues'] if i['sector'] == sector]
+                if scenario:
+                    rows = [i for i in rows if type(i.get('importance')) is not int
+                            or i['importance'] not in (1, 2)]
                 before = len(report.get('validation_rejections', []))
                 accepted, rejected = validate_stage(rows, list(review.values()), sector, config, report, 'audit')
+                anchors = {a for i in drafts if i['sector'] == sector for a in i['article_ids']}
+                anchors.update(reserves.get(sector, []))
+                discarded = {i for d in pending if d['sector'] == sector
+                             and resolutions.get(d['ref'], {}).get('action') == 'discarded'
+                             for i in d['known_article_ids']}
                 for diagnostic in report['validation_rejections'][before:]:
-                    ref = rows[diagnostic['issue_index'] - 1].get('repair_ref')
+                    row = rows[diagnostic['issue_index'] - 1]
+                    ref = row.get('repair_ref')
                     if ref:
                         diagnostic['repair_ref'] = ref
                         if diagnostic['reason'] in {'원문에 없는 근거', '사업 관련성 근거 확인 실패'}:
                             citation_failures.add(ref)
+                    elif scenario and diagnostic['reason'] in {'원문에 없는 근거', '사업 관련성 근거 확인 실패', '분야가 다른 기사'}:
+                        # Include failed reserve citations even when a sibling issue passed.
+                        ref = f"audit-{len(citation_repairs) + 1}"
+                        candidate = repair_candidate(row, sector, selected, ref, [diagnostic['reason']])
+                        ids = (set(candidate['known_article_ids']) & anchors) - discarded
+                        if ids:
+                            candidate['known_article_ids'] = sorted(ids)
+                            record = {'sector': sector, 'ref': ref, 'outcome': 'still_invalid'}
+                            report.setdefault('repair_results', []).append(record)
+                            citation_repairs.append((candidate, record))
+                            unresolved_sectors.add(sector)
+                            report['sector_errors'][sector] = '검수 원문 인용 확인 실패'
                 report['rejected'] += rejected
-                anchors = {a for i in drafts if i['sector'] == sector for a in i['article_ids']}
-                anchors.update(reserves.get(sector, []))
                 anchored = []
                 unlinked = []
                 for index, item in enumerate(accepted, 1):
@@ -281,12 +309,10 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                 if rows and not anchored:
                     report['sector_errors'][sector] = '검수 결과의 근거 또는 기존 이슈 연결 확인 실패'
                     unresolved_sectors.add(sector)
-                    discarded = {i for d in pending if d['sector'] == sector
-                                 and resolutions.get(d['ref'], {}).get('action') == 'discarded'
-                                 for i in d['known_article_ids']}
                     # Do not revive an explicit discard. Only recheck new, locally grounded
                     # audit rows or an original draft when its final citation was malformed.
-                    options = unlinked + ([d for d in drafts if d['sector'] == sector] if rejected else [])
+                    targeted = any(c['sector'] == sector for c, _ in citation_repairs)
+                    options = unlinked + ([d for d in drafts if d['sector'] == sector] if rejected and not targeted else [])
                     eligible = [i for i in options if not (set(i['article_ids']) & discarded)]
                     if len(eligible) < len(options):
                         conflicts.add(sector)
@@ -294,7 +320,6 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                         recovery_candidates[sector] = eligible
                 audited.extend(anchored)
                 report['sector_progress'][sector]['audited'] = len(anchored)
-            citation_repairs = []
             for candidate in pending:
                 ref, sector = candidate['ref'], candidate['sector']
                 resolution = resolutions.get(ref, {})
@@ -311,7 +336,8 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                 record = {'sector': sector, 'ref': ref, 'outcome': outcome}
                 report.setdefault('repair_results', []).append(record)
                 if outcome == 'still_invalid':
-                    if resolution.get('action') == 'corrected' and ref in citation_failures and candidate['known_article_ids']:
+                    if candidate['known_article_ids'] and (scenario or
+                            (resolution.get('action') == 'corrected' and ref in citation_failures)):
                         citation_repairs.append((candidate, record))
                     else:
                         conflicts.add(sector)
@@ -322,7 +348,7 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                 if item not in limited:
                     report['sector_progress'][item['sector']]['limit_removed'] += 1
             for issue in limited:
-                if set(issue['article_ids']) & used_ids:
+                if not scenario and set(issue['article_ids']) & used_ids:
                     report['sector_progress'][issue['sector']]['duplicates_removed'] += 1
                     continue
                 used_ids.update(issue['article_ids'])
@@ -347,7 +373,7 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
         if issues and '해외' not in regions and any(a.region == '해외' for a in chosen[sector]):
             warnings.append('해외 후보를 검토했지만 이번 선정 결과에는 포함되지 않았습니다.')
         report['quality_warnings'][sector] = warnings
-        if config.get('screening_mode') == 'contextual':
+        if config.get('screening_mode') == 'contextual' and not config.get('scenario_mode'):
             minimum = config.get('target_min_issues_per_sector', 3)
             progress = report['sector_progress'][sector]
             review_reason = report.get('semantic_reviews', {}).get(sector, {}).get('selection', {}).get('reason')
