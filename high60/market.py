@@ -158,11 +158,14 @@ def collect(companies, days, charts, live):
         raise RuntimeError("시세 목록이 불완전하여 재수집 필요")
     current = {k: q for k, q in raw_quotes.items() if q["day"] == date and k in listed_codes}
     if live and (len(current) < 0.93 * len(listed_codes) or
-                 sum(q["status"] == "OPEN" for q in current.values()) > 5):
+                 any(q["status"] == "OPEN" for q in current.values())):
         raise RuntimeError("당일 정규장 종가 확인 실패")
     # Stopped issues have no confirmed volume. Never fill missing days with zeros.
     target = {k for k in listed_codes if not live or k not in raw_quotes or
               (k in current and current[k]["volume"] > 0)}
+    if live and len(target) < 0.90 * len(listed_codes):
+        raise RuntimeError("당일 거래량 확인 실패")
+
     def valid(k):
         bar = charts.get(k, {}).get(date)
         return bar and (not live or k not in current or bar[0] == current[k]["price"])

@@ -184,3 +184,87 @@ class BriefTests(unittest.TestCase):
         self.assertEqual(state["pending"], ["A"])
         with self.assertRaises(RuntimeError):
             deliver([(["A"], "body")], state, lambda x: None, lambda x: None)
+
+
+class PipelineTests(unittest.TestCase):
+    def test_preview_then_two_runs(self):
+        from contextlib import ExitStack
+        from html.parser import HTMLParser
+        from pathlib import Path
+        import os
+        from tempfile import TemporaryDirectory
+        from high60 import report, market, evidence
+
+        class Validate(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.nodes = []
+
+            def handle_starttag(self, tag, attrs):
+                self.nodes.append(tag)
+
+            def handle_endtag(self, tag):
+                if self.nodes.pop() != tag:
+                    raise AssertionError("invalid HTML")
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def read(self):
+                return b'{"ok":true}'
+
+        sent = []
+
+        def fake(req, timeout):
+            body = json.loads(req.data)["text"]
+            parser = Validate()
+            parser.feed(body)
+            parser.close()
+            self.assertLessEqual(len(body), 4096)
+            self.assertFalse(parser.nodes)
+            sent.append(body)
+            return Response()
+
+        eod = datetime.strptime(DAYS[-1] + "1700", "%Y%m%d%H%M")
+        seq = [str(x) for x in range(100000, 100075)]
+        issuers = {k: dict(INFO, ticker=k, name=f"테스트 & {k}") for k in seq}
+        trades = {k: bars([101 + int(k) % 4, 105]) for k in seq}
+        quotes_ = {k: dict(day=DAYS[-1], price=105, cap=10**11, amount=2*10**10,
+                           volume=500, status="CLOSE") for k in seq}
+        with TemporaryDirectory(dir=".") as tmp, ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, {"TELEGRAM_CHAT_ID":"10000",
+                                "HIGH60_BOT_TOKEN":"102030:" + "x"*30, "GEMINI_API_KEY":""}))
+            for mod, name, value in [
+                (report, "now_kst", lambda: eod), (report, "baseline", lambda d: (DAYS, trades)),
+                (report, "universe", lambda: (issuers, "KIND")), (market, "quotes", lambda _: quotes_),
+                (report, "urlopen", fake), (report.time, "sleep", lambda _: None),
+                (evidence, "sources", lambda *args: ([], 2)),
+                (report, "OUT", Path(tmp) / "out"), (report, "STATE", Path(tmp) / "state.json"),
+            ]:
+                stack.enter_context(patch.object(mod, name, value))
+            report.run("preview")
+            self.assertFalse(sent)
+            self.assertTrue((report.OUT / "preview.txt").is_file())
+            self.assertFalse(report.STATE.exists())
+            report.run("scheduled")
+            report.run("scheduled")
+            self.assertEqual(len(sent), 14)
+            self.assertEqual(sum(s.count("🏢") for s in sent), 75)
+            self.assertNotIn("테스트", report.STATE.read_text())
+            self.assertTrue(report.load(DAYS[-1])["done"])
+
+    def test_market_not_final(self):
+        from high60.market import collect
+        q = {"298040": {"day": DAYS[-1], "status": "OPEN", "price": 110, "volume": 500}}
+        with patch("high60.market.quotes", return_value=q), self.assertRaises(RuntimeError):
+            collect({"298040": INFO}, DAYS, {"298040": bars([110])}, True)
+
+    def test_session_without_prices(self):
+        from high60.market import collect
+        q = {"298040": {"day": DAYS[-1], "status": "CLOSE", "price": 110, "volume": 0}}
+        with patch("high60.market.quotes", return_value=q), self.assertRaises(RuntimeError):
+            collect({"298040": INFO}, DAYS, {"298040": bars([110])}, True)
