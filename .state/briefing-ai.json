@@ -15,6 +15,15 @@
         "c5d93e33aac2bd04f4ad938b",
         "fc9eaa97dd3a64f6126f9ad5"
       ]
+    },
+    "2026-12-15T08:00:00+09:00|ai": {
+      "status": "in_progress",
+      "hashes": [
+        "f9a1b22613451fbe03684d17"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
