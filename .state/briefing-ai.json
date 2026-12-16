@@ -32,13 +32,18 @@
       ]
     },
     "2026-12-16T08:00:00+09:00|ai": {
-      "status": "in_progress",
+      "status": "complete",
       "hashes": [
         "eec4218540c644e8cd8ee763"
       ],
       "parts": [
         "sent"
-      ]
+      ],
+      "failed_sectors": [
+        "ai_cloud",
+        "compute_foundry"
+      ],
+      "event_ids": []
     }
   },
   "articles": {
