@@ -44,6 +44,15 @@
         "compute_foundry"
       ],
       "event_ids": []
+    },
+    "2026-12-16T20:00:00+09:00|ai": {
+      "status": "in_progress",
+      "hashes": [
+        "9356d29db2519b4ce324b77c"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
