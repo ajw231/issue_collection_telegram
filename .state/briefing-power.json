@@ -24,6 +24,15 @@
       ],
       "failed_sectors": [],
       "event_ids": []
+    },
+    "2026-12-16T08:00:00+09:00|power": {
+      "status": "in_progress",
+      "hashes": [
+        "f4809905d0ed57137ac109a3"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {}
