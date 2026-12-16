@@ -37,14 +37,22 @@
       "event_ids": []
     },
     "2026-12-16T20:00:00+09:00|power": {
-      "status": "in_progress",
+      "status": "complete",
       "hashes": [
         "364f6f56f9273f4bb5139990"
       ],
       "parts": [
         "sent"
+      ],
+      "failed_sectors": [],
+      "event_ids": [
+        "959dfca108079ba1d2c09064",
+        "11409cd536034bf7303f96a9"
       ]
     }
   },
-  "articles": {}
+  "articles": {
+    "3a34206fc53dacad6703fc65": "2026-12-16T20:00:00+09:00",
+    "87755b3b36768b39234f13fa": "2026-12-16T20:00:00+09:00"
+  }
 }
