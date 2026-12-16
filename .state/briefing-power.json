@@ -49,6 +49,15 @@
         "959dfca108079ba1d2c09064",
         "11409cd536034bf7303f96a9"
       ]
+    },
+    "2026-12-17T08:00:00+09:00|power": {
+      "status": "in_progress",
+      "hashes": [
+        "13c5caa679476d1f44b7feb7"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
