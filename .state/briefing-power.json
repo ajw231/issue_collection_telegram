@@ -62,6 +62,15 @@
       "event_ids": [
         "61858653f107aaf593b19a5b"
       ]
+    },
+    "2026-12-17T20:00:00+09:00|power": {
+      "status": "in_progress",
+      "hashes": [
+        "4400365cee936a78bfafe7c1"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
