@@ -69,6 +69,15 @@
         "memory"
       ],
       "event_ids": []
+    },
+    "2026-12-18T08:00:00+09:00|ai": {
+      "status": "in_progress",
+      "hashes": [
+        "4ab52cfe8271a7c10f94d00f"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
