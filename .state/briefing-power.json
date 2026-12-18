@@ -99,6 +99,15 @@
       "event_ids": [
         "373d5254028defe440116f9f"
       ]
+    },
+    "2026-12-19T08:00:00+09:00|power": {
+      "status": "in_progress",
+      "hashes": [
+        "ca0832a3320c9c3cae6a3f80"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
