@@ -82,13 +82,15 @@
       "event_ids": []
     },
     "2026-12-18T20:00:00+09:00|ai": {
-      "status": "in_progress",
+      "status": "complete",
       "hashes": [
         "f25670c0813c512449b0d95c"
       ],
       "parts": [
         "sent"
-      ]
+      ],
+      "failed_sectors": [],
+      "event_ids": []
     }
   },
   "articles": {
