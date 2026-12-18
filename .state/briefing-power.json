@@ -86,18 +86,25 @@
       "event_ids": []
     },
     "2026-12-18T20:00:00+09:00|power": {
-      "status": "in_progress",
+      "status": "complete",
       "hashes": [
         "44decb6f14cb561a7601eda4"
       ],
       "parts": [
         "sent"
+      ],
+      "failed_sectors": [
+        "generation"
+      ],
+      "event_ids": [
+        "373d5254028defe440116f9f"
       ]
     }
   },
   "articles": {
     "3a34206fc53dacad6703fc65": "2026-12-16T20:00:00+09:00",
     "87755b3b36768b39234f13fa": "2026-12-16T20:00:00+09:00",
-    "7a2fb98d45174a480c7827f5": "2026-12-17T08:00:00+09:00"
+    "7a2fb98d45174a480c7827f5": "2026-12-17T08:00:00+09:00",
+    "061be1eb8ea741fdbf9ed83c": "2026-12-18T20:00:00+09:00"
   }
 }
