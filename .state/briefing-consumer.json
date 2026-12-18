@@ -34,6 +34,15 @@
         "563f034dd89feadb8d943689",
         "8b2695c51959547edffac304"
       ]
+    },
+    "2026-12-18T19:00:00+09:00|consumer": {
+      "status": "in_progress",
+      "hashes": [
+        "451aa9256347a851b92b8caf"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
