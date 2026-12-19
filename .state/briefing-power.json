@@ -113,6 +113,15 @@
         "b710fd973a0795d64aa05f73",
         "4e4a71477dc4017f253e6d73"
       ]
+    },
+    "2026-12-19T20:00:00+09:00|power": {
+      "status": "in_progress",
+      "hashes": [
+        "e34136a8704ff0c1799edbd0"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
