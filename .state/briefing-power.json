@@ -130,13 +130,18 @@
       ]
     },
     "2026-12-20T08:00:00+09:00|power": {
-      "status": "in_progress",
+      "status": "complete",
       "hashes": [
         "3d5583e47a2cd51fade75a6f"
       ],
       "parts": [
         "sent"
-      ]
+      ],
+      "failed_sectors": [
+        "power",
+        "batteries"
+      ],
+      "event_ids": []
     }
   },
   "articles": {
