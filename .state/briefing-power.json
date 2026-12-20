@@ -142,6 +142,15 @@
         "batteries"
       ],
       "event_ids": []
+    },
+    "2026-12-20T20:00:00+09:00|power": {
+      "status": "in_progress",
+      "hashes": [
+        "94e2955e233de35c7e7f8871"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
