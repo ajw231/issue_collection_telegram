@@ -156,6 +156,15 @@
         "generation"
       ],
       "event_ids": []
+    },
+    "2026-12-21T08:00:00+09:00|power": {
+      "status": "in_progress",
+      "hashes": [
+        "5e3bc422e93fee2fd1450f75"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
