@@ -128,6 +128,15 @@
         "infrastructure"
       ],
       "event_ids": []
+    },
+    "2026-12-20T20:00:00+09:00|ai": {
+      "status": "in_progress",
+      "hashes": [
+        "36853932f73a95f32fda92d6"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
