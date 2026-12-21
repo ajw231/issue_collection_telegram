@@ -11,7 +11,7 @@ from .edition import deduplicate, render
 from .filings import append_filings, collect_filings
 from .services import Http, ServiceError, Telegram, collect
 
-VERSION = 'telegram-industry-v7.2'
+VERSION = 'telegram-industry-v7.2.1'
 TOKENS = {'ai': 'TELEGRAM_BOT_TOKEN', 'power': 'POWER_BOT_TOKEN', 'consumer': 'CONSUMER_BOT_TOKEN'}
 SCHEDULES = {
     '0 23 * * *': (8, ('ai', 'power')),
