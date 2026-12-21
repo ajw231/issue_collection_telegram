@@ -149,7 +149,7 @@ class Headlines(unittest.TestCase):
         cfg, sources = dispatch.settings('power')
         a = article('power', 9, '변압기 공급계약 체결')
         a.published_at = START.isoformat()
-        model = Mock(calls=0, attempts=0, retries=0, responses=[], usage=[], review_diagnostics={})
+        model = Mock(model="test", calls=0, attempts=0, retries=0, responses=[], usage=[], review_diagnostics={})
 
         def enrich_body(rows, *args):
             self.assertEqual(len(rows), 1)
