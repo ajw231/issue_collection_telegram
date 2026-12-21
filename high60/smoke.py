@@ -2,19 +2,28 @@
 from datetime import datetime, timezone, timedelta
 from .market import baseline, collect, universe, quotes, REFERENCE
 from .evidence import sources
-from .screen import scan, sector_view
+from .screen import scan, sector_view, pick, MARKETS
 
 
 def replay():
-    today = datetime.now(timezone(timedelta(hours=9))).date()
-    days, seed = baseline((today - timedelta(days=1)).strftime("%Y%m%d"))
+    now = datetime.now(timezone(timedelta(hours=9)))
+    end = now if now.hour >= 16 else now - timedelta(days=1)
+    days, seed = baseline(end.strftime("%Y%m%d"))
     listed, src = universe()
     print("기준일", days[-1], "명부", src, len(listed))
-    charts, quotes, errors = collect(listed, days, seed, False)
+    charts, quotes, errors = collect(listed, days, seed, now.hour >= 16)
     highs, trend, incomplete = scan(listed, charts, days, quotes)
     sectors = sector_view(trend)
     print("수집", len(charts), "누락", errors, "이력 부족", incomplete,
           "신고가", len(highs), "업종 수", len(sectors))
+    selected = pick(highs)
+    for market in MARKETS:
+        pool = [h for h in highs if h.market == market]
+        chosen = [h for h in selected if h.market == market]
+        print(market, "신고가", len(pool), "선정", len(chosen), "시총·거래대금 확인",
+              sum(bool(h.cap and h.amount) for h in chosen))
+        assert len(chosen) == min(len(pool), 5)
+        assert [h.amount for h in chosen] == sorted((h.amount for h in pool), reverse=True)[:5]
     assert sum(trend[-1].values()) == len(highs)
     assert len(charts) > 2000
     assert len({h.code for h in highs}) == len(highs)
@@ -42,6 +51,7 @@ def smoke():
     print("뉴스·공시 표본", len(docs), "실패 출처", failed)
     assert failed < 2
     assert any(bars.get(days[-1]) for bars in charts.values())
+    replay()
 
 
 if __name__ == "__main__":

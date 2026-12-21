@@ -71,6 +71,7 @@ class High:
     amount: int
     cap: int
     volume_ratio: float | None
+    market: str
 
 
 def breakout(bars, days):
@@ -119,7 +120,7 @@ def scan(companies, charts, days, quotes):
         highs.append(High(code, info["name"], group, intro or group, price, (price / previous - 1) * 100,
                           peak, streak, sum(bool(f) for f in flags[-20:]),
                           sum(f is not None for f in flags[-20:]), q.get("amount", 0), q.get("cap", 0),
-                          volume * 20 / volume_sum if volume_sum else None))
+                          volume * 20 / volume_sum if volume_sum else None, info["market"]))
     highs.sort(key=lambda h: (h.streak != 1, -h.amount, -h.change, h.code))
     return highs, trend, ineligible
 
@@ -153,3 +154,15 @@ def sector_view(trend):
         rows.append(dict(group=group, count=n, prev=prev, rank=now_rank, prev_rank=prev_rank,
                          mean=past / 5, share=share, delta=delta, signal=signal, leader=leader))
     return sorted(rows, key=lambda r: (-r["count"], -r["prev"], r["group"]))
+
+
+MARKETS = {"KOSPI": "코스피", "KOSDAQ": "코스닥"}
+
+
+def pick(highs):
+    """Rank inside each market. Never replace an unfilled slot from another market."""
+    def order(h):
+        return -h.amount, -h.change, h.code
+
+    return [h for market in MARKETS
+            for h in sorted((h for h in highs if h.market == market), key=order)[:5]]

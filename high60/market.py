@@ -157,18 +157,27 @@ def collect(companies, days, charts, live):
     if len(raw_quotes.keys() & listed_codes) < 0.97 * len(listed_codes):
         raise RuntimeError("시세 목록이 불완전하여 재수집 필요")
     current = {k: q for k, q in raw_quotes.items() if q["day"] == date and k in listed_codes}
-    if live and (len(current) < 0.93 * len(listed_codes) or
-                 any(q["status"] == "OPEN" for q in current.values())):
-        raise RuntimeError("당일 정규장 종가 확인 실패")
-    # Stopped issues have no confirmed volume. Never fill missing days with zeros.
-    target = {k for k in listed_codes if not live or k not in raw_quotes or
-              (k in current and current[k]["volume"] > 0)}
-    if live and len(target) < 0.90 * len(listed_codes):
-        raise RuntimeError("당일 거래량 확인 실패")
+    statuses = Counter(q["status"] for q in current.values())
+    print("기준일", date, "상장", len(listed_codes), "동일 날짜", len(current),
+          "시장 표시", dict(statuses), flush=True)
+    if live and len(current) < 0.93 * len(listed_codes):
+        raise RuntimeError("기준일과 동일한 시세가 93% 미만")
+    # Some list rows show OPEN during the NXT session. The daily bar, date
+    # and independently quoted closing price must agree, regardless of that flag.
+    target = set(listed_codes)
+    if live and sum(q["volume"] > 0 for q in current.values()) < 0.9 * len(listed_codes):
+        raise RuntimeError("기준일 거래량 확인 실패")
+    if live and len(current) and statuses["OPEN"] == len(current):
+        raise RuntimeError("전체 시장이 거래 중으로 표시됨")
 
     def valid(k):
         bar = charts.get(k, {}).get(date)
-        return bar and (not live or k not in current or bar[0] == current[k]["price"])
+        if not bar:
+            return False
+        if not live or not bar[1]:
+            return True
+        q = current.get(k)
+        return bool(q and q["price"] == bar[0] and q["volume"] > 0)
 
     with ThreadPoolExecutor(max_workers=6) as pool:
         for attempt in range(2):
@@ -182,6 +191,14 @@ def collect(companies, days, charts, live):
                 if i % 500 == 0:
                     print(f"일봉 조회 {i}/{len(pending)}", flush=True)
     good = {k: charts[k] for k in target if valid(k)}
+    for market in ("KOSPI", "KOSDAQ"):
+        codes = {k for k in target if companies[k]["market"] == market}
+        covered = len(good.keys() & codes)
+        print(market, "종가 검증", covered, "/", len(codes), "시세 불일치",
+              sum(k in current and charts.get(k, {}).get(date, (None,))[0] != current[k]["price"]
+                  for k in codes))
+        if codes and covered < 0.97 * len(codes):
+            raise RuntimeError(f"{market} 일봉 검증률 97% 미만")
     if not target or len(good) < 0.97 * len(target):
         raise RuntimeError(f"일봉 부족 {len(good)}/{len(target)}. 불완전한 순위 발송 보류")
     return good, current, len(target) - len(good)
