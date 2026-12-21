@@ -8,15 +8,15 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'preview = 미리보기, send = 오늘 종가 발송'
+        description: 'preview = 미리보기, send = 금요일 주간 보고 발송'
         type: choice
         required: true
         options: [preview, send]
         default: preview
   schedule:
-    # 한국 시각 17:00, 18:35 (수집 실패 시 보완)
-    - cron: '0 8 * * 1-5'
-    - cron: '35 9 * * 1-5'
+    # 한국 시각 금요일 18:05, 19:35 (미발송 시 보완)
+    - cron: '5 9 * * 5'
+    - cron: '35 10 * * 5'
 
 permissions:
   contents: read
