@@ -9,6 +9,7 @@ from .core import KST, canonical_url
 
 ICONS = {'ai': '🧠', 'power': '⚡', 'consumer': '🛍️'}
 SECTIONS = {'industry': '산업·정책', 'company': '기업 동향', 'demand': '수요·신규 트렌드'}
+PRIORITIES = {5: '🔴 핵심 이슈', 4: '🟠 주요 이슈', 3: '🟡 기업·산업 동향'}
 POLICY_STAGES = {
     'proposal': '법안 발의·제안', 'committee': '위원회 단계', 'one_chamber': '한쪽 의회 통과',
     'both_chambers': '양원 통과', 'enacted': '법률 성립', 'effective': '시행',
@@ -34,6 +35,8 @@ def deduplicate(issues):
     for issue in issues:
         facts = '' if issue['label'] == '제목만 확인' else _normalized(' '.join(issue['summary']))
         key = (_normalized(issue['title']), issue.get('policy_stage'), facts)
+        if issue.get('event_type') == 'filing':
+            key = ('filing', issue['article_ids'][0])
         if key not in unique or _proof(issue) > _proof(unique[key]):
             unique[key] = issue
     return list(unique.values())
@@ -70,6 +73,14 @@ def _issue_lines(issue, index, config):
     sector = config['sectors'][issue['sector']]['name']
     lines = [f"<b>{index}. {escape(issue['title'], quote=False)}</b>"]
     tags = [sector, issue['label']]
+    if config.get('scenario_mode'):
+        if issue.get('event_type') == 'filing':
+            tags = ['📄 기업 공시', issue['label']]
+        elif issue.get('event_type') != 'headline':
+            tags.insert(0, SECTIONS.get(issue.get('event_type'), '산업·정책'))
+        if issue.get('filing_at'):
+            label = '게시' if any(s.get('id') == 'dart' for s in issue['sources']) else '접수'
+            tags.append(datetime.fromisoformat(issue['filing_at']).astimezone(KST).strftime('%m/%d %H:%M ') + label)
     if issue.get('event_type') == 'policy':
         tags.append(POLICY_STAGES.get(issue.get('policy_stage'), '진행 단계 미확인'))
     lines.append(' · '.join(escape(t) for t in tags))
@@ -96,20 +107,32 @@ def render(report, config):
                    if s.get('status') == 'failed' and not s.get('supplemental')]
     if unavailable:
         current += '\n⚠️ 수집 실패 매체 · ' + escape(', '.join(unavailable))
+    incomplete = [s for s in report.get('filings', {}).get('sources', []) if s['status'] != 'ok']
+    for source in incomplete:
+        notice = '일부 조회' if source['status'] == 'partial' else '조회 실패'
+        if source.get('ir', {}).get('checked'):
+            notice += f" · 기업 IR {source['ir']['checked']}곳 확인"
+        current += '\nℹ️ ' + escape(source['name'] + ' 공시 ' + notice)
     if not report['issues']:
-        if not errors and not unavailable:
+        if not errors and not unavailable and not incomplete:
             current += '\n\n이번 집계에서 새로 확인된 주요 이슈가 없습니다.'
+        elif not errors:
+            current += '\n\n조회한 범위에서 선정된 이슈가 없습니다.'
         return [current]
 
-    sections = {key: [] for key in SECTIONS}
+    names = PRIORITIES if config.get('scenario_mode') else SECTIONS
+    sections = {key: [] for key in names}
     for issue in report['issues']:
         event = issue.get('event_type')
-        sections[event if event in sections else 'industry'].append(issue)
+        key = event if event in SECTIONS else 'industry'
+        if config.get('scenario_mode'):
+            key = max(3, min(5, issue.get('importance', 3)))
+        sections[key].append(issue)
 
     messages = []
     number = 0
     for section, issues in sections.items():
-        heading = f"\n\n<b>{SECTIONS[section]}</b>"
+        heading = f"\n\n<b>{names[section]}</b>"
         for position, issue in enumerate(sorted(issues, key=lambda i: -i.get('importance', 0))):
             number += 1
             lines = _issue_lines(issue, number, config)

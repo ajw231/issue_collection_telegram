@@ -8,9 +8,10 @@ from .__main__ import ROOT, Journal, build, export_report, read_json, require_ch
 from .core import KST, digest, window_for
 from .coverage import TOPICS, configure
 from .edition import deduplicate, render
+from .filings import append_filings, collect_filings
 from .services import Http, ServiceError, Telegram, collect
 
-VERSION = 'telegram-industry-v7.1.1'
+VERSION = 'telegram-industry-v7.2'
 TOKENS = {'ai': 'TELEGRAM_BOT_TOKEN', 'power': 'POWER_BOT_TOKEN', 'consumer': 'CONSUMER_BOT_TOKEN'}
 SCHEDULES = {
     '0 23 * * *': (8, ('ai', 'power')),
@@ -102,8 +103,9 @@ def run_topic(mode, topic, now, http, seen, root):
         seen.update(journal.data['deliveries'][base_key].get('event_ids', []))
     if mode == 'sources':
         pool, coverage = collect(sources, cfg, start, end, http)
+        _, filing_status = collect_filings(cfg, start, end, http)
         write_json(output / 'source-health.json', {'window_start': start.isoformat(), 'window_end': end.isoformat(),
-                                                 'sources': coverage, 'candidates': len(pool)})
+                                                 'sources': coverage, 'candidates': len(pool), 'filings': filing_status})
         return int(not any(x['status'] != 'failed' for x in coverage))
     key = base_key
     if repair:
@@ -124,11 +126,23 @@ def run_topic(mode, topic, now, http, seen, root):
         bot = client(http, topic)
         chat = require_chat()
         bot.call('getChat', {'chat_id': chat})
-    report = build(cfg, sources, now, http, journal)
+    filings, diagnostics = collect_filings(cfg, start, end, http)
+    try:
+        report = build(cfg, sources, now, http, journal)
+    except Exception as error:
+        if not filings:
+            raise
+        # A failed news service must not suppress official notices already verified.
+        report = dict(start=start.isoformat(), end=end.isoformat(), issues=[], coverage=[], model_attempts=0,
+                      sector_errors={s: '뉴스 처리 중단 · ' + type(error).__name__ for s in cfg['sectors']})
+    sent = {aid for aid, stamp in journal.data['articles'].items() if repair or stamp < end.isoformat()}
+    append_filings(report, cfg, filings, diagnostics, sent)
     errors = report['sector_errors']
     events = {}
     for item in deduplicate(report['issues']):
         fingerprint = digest(' '.join((item['title'] + ' ' + ' '.join(item['summary'])).casefold().split()))
+        if item.get('event_type') == 'filing':
+            fingerprint = digest(topic + '|filing|' + item['article_ids'][0])
         if fingerprint not in seen:
             events[fingerprint] = item
     report['issues'] = list(events.values())
@@ -137,10 +151,12 @@ def run_topic(mode, topic, now, http, seen, root):
                   status='failed' if failed else ('partial' if errors else 'complete'))
     for sector, progress in report.get('sector_progress', {}).items():
         count = sum(issue['sector'] == sector for issue in events.values())
-        progress['duplicates_removed'] += progress['selected'] - count
+        progress['duplicates_removed'] += max(0, progress['selected'] - count)
         progress['selected'] = count
     messages = render(report, cfg)
     export_report(report, messages, output)
+    print(f"{topic} · 공시 {sum(i['event_type']=='filing' for i in events.values())}건"
+          f" · 원제 {sum(i['event_type']=='headline' for i in events.values())}건", flush=True)
     print(f"{topic} · {start:%m/%d %H:%M} → {end:%m/%d %H:%M} · 선정 {len(events)}건 · "
           f"Gemini 요청 {report['model_attempts']}회 · {report['status']}", flush=True)
     for sector, reason in errors.items():

@@ -674,6 +674,11 @@ class Gemini:
                 'generation, electricity supply and ESS belong to power only. Split a joint announcement only when '
                 'it contains independently evidenced developments. This edition is ' + config['topic'] + '. '
                 'Score 1=irrelevant, 2=routine, 3=material confirmation or change, 4=major, 5=structural. '
+                'Explicitly review every marked priority event: an earnings release, guidance, a new or cancelled order, '
+                'capital spending, a legislative or regulatory step, even if the event confirms the prior view. '
+                'Use 3 for commercial company-level developments with evidence, including new customers, channels, '
+                'reservations or production. Reject issuer-only matches: TV panels, watches and mobile displays '
+                'are not server memory or AI accelerators. A local transformer fire is not grid investment. '
                 'Include every qualifying event scoring 3 or higher, even with multiple developments in the same sector. '
                 'An empty list is valid when the evidence contains no material updates. ')
         else:
@@ -793,6 +798,9 @@ class Gemini:
                            'text': snippet, 'scope': a.evidence_scope}
                     if scenario:
                         row['quote_labels'] = list(catalog[a.id])
+                        priority = {s: config.get('news_scores', {}).get(s, {}).get(a.id) for s in eligible}
+                        if any(priority.values()):
+                            row['priority_for_review'] = [s for s, score in priority.items() if score]
                     if set(eligible) != set(sectors):
                         row['sectors'] = eligible
                 else:

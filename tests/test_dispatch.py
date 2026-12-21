@@ -26,6 +26,7 @@ class DispatchTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, env))
         self.enterContext(patch('sys.stdout', new_callable=io.StringIO))
         self.enterContext(patch('briefing.services.time.sleep'))
+        self.enterContext(patch('briefing.dispatch.collect_filings', return_value=([], [])))
 
     def test_pinned_schedule_crossing_day_and_delays(self):
         for hour, topics in ((8, ('ai', 'power')), (19, ('consumer',)), (20, ('ai', 'power'))):
