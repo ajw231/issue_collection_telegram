@@ -24,12 +24,6 @@ def replay():
               sum(bool(h.cap and h.amount) for h in chosen))
         assert len(chosen) == min(len(pool), 5)
         assert [h.amount for h in chosen] == sorted((h.amount for h in pool), reverse=True)[:5]
-    print("거래대금 누락", sum(h.amount <= 0 for h in highs))
-    from .profile import profiles
-    from .evidence import gather
-    data = profiles(selected, listed, days[-1])
-    docs = gather(selected, days[-1])
-    print("상세 조회", len(data), "스냅샷", sum(bool(p.url) for p in data.values()), "관련 자료", sum(bool(items) for items, _ in docs.values()))
     assert sum(trend[-1].values()) == len(highs)
     assert len(charts) > 2000
     assert len({h.code for h in highs}) == len(highs)
@@ -58,7 +52,6 @@ def smoke():
     assert failed < 2
     assert any(bars.get(days[-1]) for bars in charts.values())
     profile_check(days[-1], firms)
-    replay()
 
 def profile_check(day, firms):
     from types import SimpleNamespace

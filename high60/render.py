@@ -28,7 +28,7 @@ def summary(day, highs, trend, coverage, previous=None):
     chosen = pick(highs)
     counts = Counter(h.market for h in highs)
     lines = [f"<b>📈 [{day}] 주간 60일 신고가 · 종가 기준</b>",
-             f"전체 {len(highs)}종목  |  거래대금 상위 {len(chosen)}종목 상세 분석"]
+             f"전체 {len(highs)}종목  |  시장별 거래대금 상위 총 {len(chosen)}종목"]
     for market, label in MARKETS.items():
         names = [esc(h.name) for h in chosen if h.market == market]
         lines.extend(["", f"<b>{label}</b>  {counts[market]}종목 중 {len(names)}개",
@@ -68,7 +68,7 @@ def summary(day, highs, trend, coverage, previous=None):
     if rising:
         lines.append("📍 상위권 밖 확산  " + " · ".join(
             f'{esc(r["group"])} {r["mean"]:.1f}→{r["count"]}개' for r in rising[:3]))
-    lines += ["", "상위권은 2종목 이상 공동 3위까지",
+    lines += ["", "종목 순위는 종가를 검증한 신고가 종목 기준", "업종 상위권은 2종목 이상 공동 3위까지",
               "비중 증감은 직전 5거래일 합산 비중 대비", esc(coverage)]
     return "\n".join(lines)
 

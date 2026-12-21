@@ -398,3 +398,43 @@ class WeeklyTests(unittest.TestCase):
                 patch("high60.report.collect", return_value=({"298040":bars([110])},{},0)), \
                 self.assertRaisesRegex(RuntimeError, "거래대금"):
             run("scheduled")
+
+    def test_market_list_refreshed_for_stale_dates(self):
+        from high60.market import collect
+        row = dict(day=DAYS[-1], status="OPEN", price=110, volume=500)
+        stale = {"298040":dict(row, day=DAYS[-2])}
+        with patch("high60.market.quotes", side_effect=[stale, {}, {"298040":row}]) as get:
+            good, _, errors = collect({"298040":INFO}, DAYS, {"298040":bars([110])}, True)
+        self.assertEqual(get.call_count, 3)
+        self.assertEqual((len(good), errors), (1, 0))
+
+    def test_stale_candle_must_be_confirmed_by_alternate_series(self):
+        from high60.market import collect
+        q = {"298040":dict(day=DAYS[-1], status="OPEN", price=110, volume=500)}
+        with patch("high60.market.quotes", return_value=q), patch("high60.market.time.sleep"), \
+                patch("high60.market.chart", return_value=bars([109])), \
+                patch("high60.market.alternate_chart", return_value=bars([110])) as second:
+            good, _, missing = collect({"298040":INFO}, DAYS, {}, True)
+        second.assert_called_once_with("298040", DAYS[0], DAYS[-1])
+        self.assertEqual(good["298040"][DAYS[-1]][0], 110)
+        self.assertEqual(missing, 0)
+
+    def test_alternate_series_checks_dates_and_values(self):
+        from high60.market import alternate_chart
+        row = dict(localDate=DAYS[-1], closePrice=110.0, accumulatedTradingVolume=300)
+        for payload, result in [([row], {DAYS[-1]:(110,300)}), ([row,row], {}),
+                                ([dict(row, localDate="20270430")], {}),
+                                ([dict(row, closePrice=3.5)], {}), ([dict(row, accumulatedTradingVolume=-1)], {})]:
+            with patch("high60.market.limited_get", return_value=json.dumps(payload)):
+                self.assertEqual(alternate_chart("298040", DAYS[0], DAYS[-1]), result)
+
+    def test_no_trade_and_suspended_quotes_are_not_missing_history(self):
+        from high60.market import collect
+        pool = {str(100000+i): dict(INFO, ticker=str(100000+i)) for i in range(30)}
+        series = {k:bars([110]) for k in pool}
+        q = {k:dict(day=DAYS[-1],status="OPEN",price=110,volume=500) for k in pool}
+        q["100001"].update(volume=0)
+        q["100002"].update(stopped=True,day=DAYS[-2])
+        with patch("high60.market.quotes", return_value=q):
+            good, _, missing = collect(pool, DAYS, series, True)
+        self.assertEqual((len(good),missing), (28,0))

@@ -124,7 +124,9 @@ def quotes(market, pages=60):
                                 cap=number(q.get("marketValueRaw")) or number(q.get("marketValue")) * 10**8,
                                 amount=number(q.get("accumulatedTradingValueRaw")) or
                                        number(q.get("accumulatedTradingValue")) * 10**6,
-                                status=q.get("marketStatus"), volume=number(q.get("accumulatedTradingVolume")))
+                                status=q.get("marketStatus"), volume=number(q.get("accumulatedTradingVolume")),
+                                stopped=isinstance(q.get("tradeStopType"), dict) and
+                                        q["tradeStopType"].get("name") in {"STOP", "STOPPED", "HALTED"})
         if not items or count == len(result) or len(items) < 100 or len(result) >= (number(data.get("totalCount")) or 99999):
             break
     return result
@@ -175,8 +177,24 @@ def collect(companies, days, charts, live):
     date = days[-1]
     listed_codes = {k for k, c in companies.items()
                     if (c.get("listedAt") or "").replace("-", "") <= days[-61]}
+    if live:
+        # A stale row cannot be fixed by fetching candles alone. Recheck its
+        # market list while retaining every quote that already matches the date.
+        for market in ("KOSPI", "KOSDAQ"):
+            missing = {k for k in listed_codes if companies[k]["market"] == market
+                       and raw_quotes.get(k, {}).get("day") != date
+                       and not raw_quotes.get(k, {}).get("stopped")}
+            if missing:
+                try:
+                    fresh = quotes(market)
+                except (OSError, ValueError, KeyError, TypeError):
+                    continue
+                raw_quotes.update({k: fresh[k] for k in missing if k in fresh and fresh[k]["day"] == date})
     if len(raw_quotes.keys() & listed_codes) < 0.97 * len(listed_codes):
         raise RuntimeError("시세 목록이 불완전하여 재수집 필요")
+    if live:
+        listed_codes = {k for k in listed_codes if not (
+            raw_quotes.get(k, {}).get("stopped") and raw_quotes[k]["day"] < date)}
     current = {k: q for k, q in raw_quotes.items() if q["day"] == date and k in listed_codes}
     statuses = Counter(q["status"] for q in current.values())
     print("기준일", date, "상장", len(listed_codes), "동일 날짜", len(current),
@@ -188,8 +206,6 @@ def collect(companies, days, charts, live):
     target = {k for k in listed_codes if not live or k not in current or current[k]["volume"] > 0}
     if live and sum(q["volume"] > 0 for q in current.values()) < 0.9 * len(listed_codes):
         raise RuntimeError("기준일 거래량 확인 실패")
-    # Do not use the exchange-wide OPEN label as a veto: even after
-    # the KRX close this can be OPEN for every issuer until 20:00.
 
     def valid(k):
         bar = charts.get(k, {}).get(date)
@@ -200,20 +216,21 @@ def collect(companies, days, charts, live):
         q = current.get(k)
         return bool(q and q["price"] == bar[0] and q["volume"] > 0 and bar[1] > 0)
 
+    def refresh(k):
+        return alternate_chart(k, days[0], date)
+
     with ThreadPoolExecutor(max_workers=6) as pool:
         for attempt in range(2):
-            pending = sorted(k for k in target if not valid(k))
+            pending = sorted(k for k in target if (not live or k in current) and not valid(k))
             if not pending:
                 break
-            fetch = chart
             if attempt:
                 print("일봉 재확인", len(pending), "기준일 없음",
                       sum(date not in charts.get(k, {}) for k in pending), "가격 불일치",
                       sum(k in current and date in charts.get(k, {}) and
                           charts[k][date][0] != current[k]["price"] for k in pending), flush=True)
                 time.sleep(5)
-                def fetch(k):
-                    return alternate_chart(k, days[0], date)
+            fetch = refresh if attempt else chart
             for i, (k, bars) in enumerate(zip(pending, pool.map(fetch, pending)), 1):
                 charts[k] = bars
                 if i % 500 == 0:
