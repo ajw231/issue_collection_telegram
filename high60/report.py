@@ -1,4 +1,5 @@
 """Run a dry preview or deliver the latest complete KRX session to the dedicated bot."""
+from http.client import HTTPException
 import hashlib
 import json
 import os
@@ -70,7 +71,7 @@ def send(text):
             if 400 <= exc.code < 500:
                 raise Rejected(f"텔레그램 요청 거절 {exc.code}. 새 봇의 /start 및 토큰 확인") from None
             break
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, HTTPException):
             break
     raise RuntimeError("전송 결과 불명확. 중복 방지를 위해 자동 재전송 보류") from None
 
@@ -152,6 +153,8 @@ def run(mode):
     coverage = f"{src} · {screened:,}종목 비교 · 시세 누락 {errors} · 이력 부족 {missing}"
     print(day, coverage, "신고가", len(highs))
     sent = set(state.get("sent", []))
+    if live and any(h.amount <= 0 for h in highs):
+        raise RuntimeError("신고가 종목의 거래대금이 누락되어 순위 재확인 필요")
     chosen = pick(highs)
     if live:
         # Pin selection to the first attempt to prevent delayed quotes from
@@ -163,6 +166,8 @@ def run(mode):
             chosen = [by_key[k] for k in state["selected"]]
         else:
             state["selected"] = [receipt(day, h.code) for h in chosen]
+    if live and any(h.cap <= 0 for h in chosen):
+        raise RuntimeError("선정 종목의 시가총액 누락. 재수집 필요")
     remaining = [h for h in chosen if receipt(day, h.code) not in sent]
     firm_data = profiles(remaining, companies, day)
     evidence = gather(remaining, day)

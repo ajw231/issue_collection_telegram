@@ -7,6 +7,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from html import unescape
+from http.client import HTTPException
 from threading import Lock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -22,8 +23,10 @@ def get(url, attempts=2):
         try:
             with urlopen(req, timeout=10) as resp:
                 return resp.read(5_000_000)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, HTTPException) as exc:
             if i + 1 == attempts or isinstance(exc, HTTPError) and exc.code in (400, 401, 403, 404):
+                if isinstance(exc, HTTPException):
+                    raise OSError("incomplete HTTP response") from None
                 raise
             time.sleep(1 + i * 2)
 

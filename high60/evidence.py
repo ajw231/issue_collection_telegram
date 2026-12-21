@@ -1,4 +1,5 @@
 """Same-issuer news and exchange filings. Keep price calculation independent."""
+from http.client import HTTPException
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlencode, urlsplit
 from xml.etree import ElementTree
@@ -29,13 +30,14 @@ def clean(text, limit):
 
 
 def matching(name, title):
-    def normal(s):
-        return re.sub(r"[^가-힣a-zA-Z0-9]", "", s).casefold()
-    key = normal(name)
-    if len(key) <= 2:
-        return bool(re.search(r"(?<![가-힣a-zA-Z0-9])" + re.escape(name) +
-                              r"(?=$|[^가-힣a-zA-Z0-9]|은 |는 |가 |이 |의 )", title, re.I))
-    return key in normal(title)
+    # Accept spacing and Korean particles but reject issuer-name prefixes,
+    # e.g. 현대차 versus 현대차증권.
+    parts = re.findall(r"[가-힣a-zA-Z0-9]", name)
+    if not parts:
+        return False
+    pattern = r"[\s.·_-]*".join(map(re.escape, parts))
+    boundary = r"(?=$|[^가-힣a-zA-Z0-9]|(?:은|는|이|가|의|과|와|에|에서|로|으로|도|를|을|에겐|에게|보다|까지|만|엔)(?![가-힣a-zA-Z0-9]))"
+    return bool(re.search(r"(?<![가-힣a-zA-Z0-9])" + pattern + boundary, title, re.I))
 
 
 def supplemental_news(name, cutoff):
@@ -185,7 +187,8 @@ def validated(rows, inputs):
                 if len(term) >= 2 and term in (firm.get("사업", "") + " " + info) and term not in products:
                     products.append(term)
         customers = safe_phrase(row.get("customers"), 70)
-        if customers not in info or not re.search("고객|공급처|납품처|매출처|거래처", customers):
+        if (customers not in info or not re.search("고객|공급처|납품처|매출처|거래처", customers)
+                or re.search("미공개|비공개|예정|잠재|검토|목표|추정", customers)):
             customers = ""
         logic = safe_phrase(row.get("logic"), 105)
         watch = safe_phrase(row.get("watch"), 42)
@@ -237,6 +240,6 @@ def analyze(highs, evidence, profiles):
                 print("AI 응답 오류", err.code)
                 if err.code in (400, 401, 403, 404, 429):
                     return result
-            except (ValueError, KeyError, IndexError, OSError, TypeError, AttributeError):
+            except (ValueError, KeyError, IndexError, HTTPException, OSError, TypeError, AttributeError):
                 print("AI 응답 검증 실패")
     return result

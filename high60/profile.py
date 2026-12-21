@@ -66,7 +66,11 @@ def company_summary(raw):
 
 
 # These are indicative end markets, never a claim of a sale or a customer relationship.
+COMPONENTS = r"(?:HBM|DRAM|DDR\d?|낸드|반도체).{0,18}(?:장비|소재|검사|테스트|소켓|공정용|세정|공급장치|부품|본더|검사용)"
 END_MARKETS = [
+    (COMPONENTS, "반도체 제조·패키징 업체"),
+    (r"디스플레이.{0,15}(장비|소재|검사|부품)|OLED 소재", "디스플레이 패널 제조사"),
+    (r"전지.{0,12}(장비|소재|검사)|배터리.{0,12}(장비|소재|검사)", "배터리 셀 제조사"),
     (r"HBM|서버용? ?DDR|DRAM|낸드플래시", "서버·PC 제조사, 클라우드 사업자"),
     (r"반도체.{0,12}(장비|소재|가스|검사|소켓|부품)|웨이퍼|포토레지스트", "반도체 제조·패키징 업체"),
     (r"인쇄회로|PCB|패키지기판|전자부품", "전자기기·모듈 제조사"),
@@ -84,6 +88,14 @@ END_MARKETS = [
     (r"식품|음료|의류|신발", "소매·유통사, 소비자"),
     (r"엔터테인먼트|음반|영상 콘텐츠", "콘텐츠 유통사, 플랫폼, 소비자"),
     (r"기업용 소프트웨어|시스템 통합|정보보안", "기업·공공기관 IT 부문"),
+    (r"통신장비|기지국|광통신", "통신사, 통신망 구축 사업자"),
+    (r"건설기계|굴착기|중장비", "건설·장비 임대사"),
+    (r"철근|시멘트|레미콘|건축자재", "건설사, 건축자재 유통사"),
+    (r"산업용 로봇|공장자동화|공작기계", "제조사, 생산설비 구축 업체"),
+    (r"원단|직물|섬유 원사", "의류·섬유 가공업체"),
+    (r"온라인게임|모바일게임|모바일 게임", "게임 이용자, 퍼블리셔"),
+    (r"여행업|여행상품|호텔업", "여행객, 기업·단체 고객"),
+    (r"화물운송|해상 운송|창고업", "화주, 물류 사업자"),
     (r"은행|보험업|증권업", "개인·법인 금융 고객"),
 ]
 
@@ -129,7 +141,9 @@ def profile_for(h, info, snapshot, notes, day):
     context.append(notes)
     context = clean(" ".join(context), 900)
     buyers = infer_buyers(products + " " + industry)
-    if h.group == "반도체" and re.search("DRAM|HBM|낸드플래시", products, re.I):
+    if h.group == "반도체" and re.search(COMPONENTS, products, re.I):
+        industry = "반도체 · 장비·소재·부품"
+    elif h.group == "반도체" and re.search("DRAM|HBM|낸드플래시", products, re.I):
         industry = "반도체 · 메모리"
     return Profile(clean(industry, 58), clean(products, 104), buyers, url,
                    context, OVERVIEW.format(h.code) if notes else "")

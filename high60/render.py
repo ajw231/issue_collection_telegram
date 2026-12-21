@@ -98,14 +98,14 @@ def detail(i, h, evidence, analysis, day, profile):
     products = " · ".join(a.products) if a.products else profile.products
     buyers = infer_buyers(products) or profile.buyers
     if a.customers:
-        buyer_line = "주요 고객 관련 자료  " + esc(a.customers)
+        buyer_line = "주요 고객  " + esc(a.customers)
     elif buyers:
         buyer_line = "주요 수요처(추정)  " + esc(buyers)
     else:
         buyer_line = "주요 고객  공개 자료에서 확인되지 않음"
     ratio = f" · 거래량 {h.volume_ratio:.1f}배" if h.volume_ratio is not None else ""
     lines = [f"<b>{name}</b>  ({md(day)} 15:30 기준)",
-             f"{MARKETS[h.market]} {i}위  ·  {h.code}  ·  {streak}",
+             f"{MARKETS[h.market]} 신고가 거래대금 {i}위  ·  {h.code}  ·  {streak}",
              RULE, "<b>💵 Price</b>",
              f"• 종가  <b>{h.close:,}원</b> ({h.change:+.2f}%)",
              f"• 시가총액  {amount(h.cap)}",
@@ -120,7 +120,9 @@ def detail(i, h, evidence, analysis, day, profile):
     if source:
         ref = f'<a href="{esc(source["url"])}">{esc(source["label"])} {source["day"]}</a>'
         lines.append(f'• 관련 이슈  {esc(clean(source["title"], 85))}  {ref}')
-        logic, watch = (a.logic, a.watch) if a.source is not None else fallback(source["title"])
+        logic, watch = a.logic, a.watch
+        if a.source is None and source.get("filing"):
+            logic, watch = fallback(source["title"])
     else:
         reason = "뉴스·공시 수집 실패" if failures == 2 else "최근 7일 내 뚜렷한 개별 재료 미확인"
         lines.append(f"• {reason}")

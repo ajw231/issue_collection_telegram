@@ -16,7 +16,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 import json
 from unittest.mock import patch
-from high60.evidence import sources, validated
+from high60.evidence import sources, validated, matching
 from high60.market import listed, sessions, quotes, kind_list
 from high60.report import deliver, session_end, Rejected, run
 from high60.render import summary, detail
@@ -334,6 +334,12 @@ class WeeklyTests(unittest.TestCase):
         self.assertEqual(body.count("━━━━━━━━━━━━━━"),4)
         self.assertFalse(profile_for(h,INFO,{"company":{"ticker":"000020","market":"KOSPI"}},"","20261218").url)
 
+    def test_memory_equipment_is_not_a_memory_vendor(self):
+        h = replace(sample()[0][0], group="반도체")
+        p = profile_for(h, {"sector":"반도체 제조용 기계 제조업","products":"HBM 검사 장비"}, {}, "", "20261218")
+        self.assertNotIn("메모리", p.industry)
+        self.assertIn("패키징", p.buyers)
+
     def test_grounded_extraction_only(self):
         rows = [{"code":"000660","products":["HBM","다른제품"],"customers":"근거없는 고객사", "source":72}]
         docs = {"000660":{"사업":"HBM 메모리", "기사":[],"기업자료":"주요 고객은 서버 업체"}}
@@ -366,3 +372,28 @@ class WeeklyTests(unittest.TestCase):
             good, _, missing = collect(pool, DAYS, series, True)
         self.assertNotIn("100001", good)
         self.assertEqual(missing, 1)
+
+    def test_similar_issuer_is_excluded(self):
+        self.assertFalse(matching("현대차", "현대차증권, 실적 급증"))
+        self.assertFalse(matching("삼성전자", "삼성전자우 신고가"))
+        self.assertFalse(matching("효성", "효성중공업, 미국서 수주"))
+        self.assertTrue(matching("SK하이닉스", "SK 하이닉스의 DDR5 출하 확대"))
+
+    def test_incomplete_profile_connection_is_optional(self):
+        from high60.market import get
+        from http.client import IncompleteRead
+        with patch("high60.market.urlopen", side_effect=IncompleteRead(b"partial")):
+            with self.assertRaises(OSError):
+                get("https://example.org/data", attempts=1)
+
+    def test_missing_turnover_prevents_wrong_ranking(self):
+        import os
+        fake_time = datetime.strptime(DAYS[-1] + "1805", "%Y%m%d%H%M")
+        with patch.dict(os.environ, {"HIGH60_BOT_TOKEN":"102030:"+"x"*30, "TELEGRAM_CHAT_ID":"111"}), \
+                patch("high60.report.now_kst", return_value=fake_time), \
+                patch("high60.report.load", return_value={"done":False, "sent":[], "pending":[]}), \
+                patch("high60.report.baseline", return_value=(DAYS, {})), \
+                patch("high60.report.universe", return_value=({"298040":INFO},"KIND")), \
+                patch("high60.report.collect", return_value=({"298040":bars([110])},{},0)), \
+                self.assertRaisesRegex(RuntimeError, "거래대금"):
+            run("scheduled")
