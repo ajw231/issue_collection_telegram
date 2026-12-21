@@ -24,6 +24,12 @@ def replay():
               sum(bool(h.cap and h.amount) for h in chosen))
         assert len(chosen) == min(len(pool), 5)
         assert [h.amount for h in chosen] == sorted((h.amount for h in pool), reverse=True)[:5]
+    print("거래대금 누락", sum(h.amount <= 0 for h in highs))
+    from .profile import profiles
+    from .evidence import gather
+    data = profiles(selected, listed, days[-1])
+    docs = gather(selected, days[-1])
+    print("상세 조회", len(data), "스냅샷", sum(bool(p.url) for p in data.values()), "관련 자료", sum(bool(items) for items, _ in docs.values()))
     assert sum(trend[-1].values()) == len(highs)
     assert len(charts) > 2000
     assert len({h.code for h in highs}) == len(highs)
@@ -51,33 +57,8 @@ def smoke():
     print("뉴스·공시 표본", len(docs), "실패 출처", failed)
     assert failed < 2
     assert any(bars.get(days[-1]) for bars in charts.values())
-    from .market import get, MARKET, chart
-    import json
-    import concurrent.futures
-    def sample_compare(q):
-        code = q["itemCode"]
-        bar = chart(code)
-        b = bar.get(days[-1])
-        return code, q, b, list(bar)[-1:] or ["empty"]
-    for market, page in (("KOSPI", 1), ("KOSDAQ", 4)):
-        raw = json.loads(get(MARKET.format(market, page)))["stocks"][:55]
-        diff = []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-            for code, row, b, last in pool.map(sample_compare,raw):
-                if row == raw[0]:
-                    print("예시",code,{k:v for k,v in row.items() if k in ("stockName","marketStatus","closePrice","localTradedAt","marketValueRaw","accumulatedTradingVolume","accumulatedTradingValue","accumulatedTradingValueRaw","overMarketPriceInfo","alternativeClosePrice","compareToPreviousClosePrice","marketValue")},b)
-                if not b or b[0]!=int(row["closePrice"].replace(",","")):
-                    diff.append((code, row["closePrice"],row.get("localTradedAt"),row["accumulatedTradingVolume"],b,last))
-        print("차트 대조",len(diff),diff[:10])
-        for code in [raw[0]["itemCode"]]+[d[0] for d in diff[:2]]:
-            for url in ("https://m.stock.naver.com/api/stock/"+code+"/price?page=1&pageSize=125",
-                        "https://api.stock.naver.com/chart/domestic/item/"+code+"/day?startDateTime=20260501&endDateTime="+days[-1]):
-                try:
-                    arr = json.loads(get(url))
-                    print("가격 대체",code,len(arr),str(arr[0])[:450],str(arr[-1])[:320])
-                except Exception as exc:
-                    print("가격 오류",type(exc).__name__,str(exc)[:60])
     profile_check(days[-1], firms)
+    replay()
 
 def profile_check(day, firms):
     from types import SimpleNamespace

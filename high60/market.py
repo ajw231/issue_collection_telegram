@@ -137,6 +137,24 @@ def chart(code):
         return {}
 
 
+def alternate_chart(code, start, end):
+    """A second daily series when the chart cache is stale or unavailable."""
+    url = (f"https://api.stock.naver.com/chart/domestic/item/{code}/day"
+           f"?startDateTime={start}&endDateTime={end}")
+    try:
+        rows = json.loads(limited_get(url))
+        series = {}
+        for row in rows:
+            day, close, volume = row["localDate"], row["closePrice"], row["accumulatedTradingVolume"]
+            if (not re.fullmatch(r"\d{8}", day) or day in series or not start <= day <= end
+                    or close <= 0 or int(close) != close or volume < 0 or int(volume) != volume):
+                return {}
+            series[day] = (int(close), int(volume))
+        return dict(sorted(series.items()))
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return {}
+
+
 def sessions(charts, end):
     common = Counter(d for bars in charts for d, (_, volume) in bars.items() if d <= end and volume)
     days = sorted(d for d, count in common.items() if count >= 2)
@@ -167,7 +185,7 @@ def collect(companies, days, charts, live):
         raise RuntimeError("기준일과 동일한 시세가 93% 미만")
     # Some list rows show OPEN during the NXT session. The daily bar, date
     # and independently quoted closing price must agree, regardless of that flag.
-    target = set(listed_codes)
+    target = {k for k in listed_codes if not live or k not in current or current[k]["volume"] > 0}
     if live and sum(q["volume"] > 0 for q in current.values()) < 0.9 * len(listed_codes):
         raise RuntimeError("기준일 거래량 확인 실패")
     # Do not use the exchange-wide OPEN label as a veto: even after
@@ -177,24 +195,26 @@ def collect(companies, days, charts, live):
         bar = charts.get(k, {}).get(date)
         if not bar:
             return False
-        if not live or not bar[1]:
+        if not live:
             return True
         q = current.get(k)
-        return bool(q and q["price"] == bar[0] and q["volume"] > 0)
+        return bool(q and q["price"] == bar[0] and q["volume"] > 0 and bar[1] > 0)
 
     with ThreadPoolExecutor(max_workers=6) as pool:
         for attempt in range(2):
             pending = sorted(k for k in target if not valid(k))
             if not pending:
                 break
+            fetch = chart
             if attempt:
-                print("일봉 재확인", len(pending), "가격 불일치",
-                      sum(k in current and charts.get(k, {}).get(date, (None,))[0] != current[k]["price"]
-                          for k in pending))
-                if len(pending) > 0.10 * len(target):
-                    raise RuntimeError("시세와 일봉의 대량 불일치. 다음 수집에서 재확인")
+                print("일봉 재확인", len(pending), "기준일 없음",
+                      sum(date not in charts.get(k, {}) for k in pending), "가격 불일치",
+                      sum(k in current and date in charts.get(k, {}) and
+                          charts[k][date][0] != current[k]["price"] for k in pending), flush=True)
                 time.sleep(5)
-            for i, (k, bars) in enumerate(zip(pending, pool.map(chart, pending)), 1):
+                def fetch(k):
+                    return alternate_chart(k, days[0], date)
+            for i, (k, bars) in enumerate(zip(pending, pool.map(fetch, pending)), 1):
                 charts[k] = bars
                 if i % 500 == 0:
                     print(f"일봉 조회 {i}/{len(pending)}", flush=True)

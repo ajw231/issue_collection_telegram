@@ -368,7 +368,8 @@ class WeeklyTests(unittest.TestCase):
         q = {k:dict(day=DAYS[-1],status="OPEN",price=110,volume=500) for k in pool}
         q["100001"]["price"] = 115
         with patch("high60.market.quotes", return_value=q), patch("high60.market.time.sleep"), \
-                patch("high60.market.chart", return_value=bars([110])):
+                patch("high60.market.chart", return_value=bars([110])), \
+                patch("high60.market.alternate_chart", return_value=bars([110])):
             good, _, missing = collect(pool, DAYS, series, True)
         self.assertNotIn("100001", good)
         self.assertEqual(missing, 1)
