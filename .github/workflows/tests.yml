@@ -22,32 +22,17 @@ jobs:
       - name: Check public filing feeds without credentials
         run: |
           python - <<'PY'
-          from briefing.kr_filings import collect_kr
-          from briefing.dispatch import settings, KST
           from briefing.services import Http
           from briefing.core import clean
-          from datetime import datetime,timedelta
           from urllib.parse import urlencode
           import re,time
           h=Http(18,public_cache={})
-          end=datetime(2026,12,18,20,tzinfo=KST)
-          for t in ['power','ai','consumer']:
-              rows,d=collect_kr(settings(t)[0],end-timedelta(hours=12),end,h)
-              print("FILINGS",t,d)
-              from briefing.us_filings import collect_us
-              us, diag=collect_us(settings(t)[0],end-timedelta(hours=24),end,h)
-              print('FILINGS us',diag)
-              for a in rows[:1]:
-                  try: doc=h.fetch(a.url,['dart.fss.or.kr'])[0].decode('utf-8','replace')
-                  except Exception as e:
-                      print('FILE failed',type(e).__name__)
-                      continue
-                  print('FILE',a.title,a.url,len(doc))
-                  pos=doc.find('["dcmNo"]')
-                  print('FILE',re.sub(r'\s+',' ',doc[pos-205:pos+720])[:750] if pos!=-1 else [x[:140] for x in doc.splitlines() if 'dcmNo' in x or 'viewDoc(' in x][:6])
-                  keys=dict(re.findall(r'node\d+\["(rcpNo|dcmNo|eleId|offset|length|dtd)"\]\s*=\s*"([^"]*)"',doc[:pos+480]))
-                  if not keys:continue
-                  time.sleep(0.8)
-                  content=h.fetch('https://dart.fss.or.kr/report/viewer.do?'+urlencode(keys),['dart.fss.or.kr'])[0].decode('utf-8','replace')
-                  print('FILE',keys,len(content),[[clean(x)[:90] for x in re.findall('<td[^>]*>(.*?)</td>',tr,re.S|re.I)] for tr in re.findall('<tr[^>]*>(.*?)</tr>',content,re.S|re.I)][:24])
+          for rc,doc in [('20261218800784','11713868'),('20261218800679','11713670'),('20261218800972','11714381')]:
+              time.sleep(.9)
+              keys=dict(rcpNo=rc,dcmNo=doc,eleId='0',offset='0',length='0',dtd='HTML')
+              try:
+                  raw,_,enc=h.fetch('https://dart.fss.or.kr/report/viewer.do?'+urlencode(keys),['dart.fss.or.kr'])
+                  content=raw.decode(enc,'replace')
+                  print('FILE',keys,len(content),[[clean(x)[:85] for x in re.findall('<td[^>]*>(.*?)</td>',tr,re.S|re.I)] for tr in re.findall('<tr[^>]*>(.*?)</tr>',content,re.S|re.I)][:21])
+              except Exception as e: print('FILE',type(e).__name__)
           PY
