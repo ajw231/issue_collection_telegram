@@ -3,7 +3,7 @@ import re
 import unicodedata
 from urllib.parse import urlparse
 
-from .core import clean, domain_allowed, parse_date
+from .core import clean, domain_allowed, parse_date, review_company
 from .priority import SUBJECT, news_priority, out_of_scope
 
 
@@ -65,10 +65,26 @@ def finish_news(report, pool, cfg, sources, scores, start, end):
     # Do not re-add a draft deliberately rejected as unrelated, routine or redundant.
     excluded = {(d['sector'], d.get('repair_ref')) for d in report.get('filtered_issues', ())
                 if d.get('reason') in ('out_of_scope', 'duplicate', 'not_material')}
-    blocked = set()
+    blocked = {(d['sector'], aid) for d in report.get('filtered_issues', ())
+               if d.get('decision') in ('out_of_scope', 'not_material', 'duplicate')
+               for aid in d.get('known_article_ids', ())}
     for draft in report.get('rejected_candidates', ()):
-        if (draft['sector'], draft['ref']) in excluded:
-            blocked.update((draft['sector'], i) for i in draft['known_article_ids'])
+        sector = draft['sector']
+        if (sector, draft['ref']) in excluded:
+            blocked.update((sector, i) for i in draft['known_article_ids'])
+            continue
+        if (draft.get('importance') not in (3, 4, 5)
+                or not set(draft.get('problems', ())) & {'원문에 없는 근거', '사업 관련성 근거 확인 실패'}):
+            continue
+        # An otherwise material draft with a bad quote may recover the actual
+        # source headline if the subject can be matched without the generated text.
+        for aid in draft['known_article_ids']:
+            a = by_id.get(aid)
+            if not a or out_of_scope(a, sector, cfg):
+                continue
+            leaders = cfg['sectors'][sector].get('leaders', ())
+            if SUBJECT[sector].search(a.title) or review_company(a, leaders):
+                scores[sector].setdefault(aid, 3)
     options = {}
     for sector, ranked in scores.items():
         for aid, score in ranked.items():

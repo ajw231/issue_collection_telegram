@@ -107,7 +107,9 @@ def recover_audit_candidates(config, report, model, evidence, candidates, citati
                 if ref in original_results:
                     original_results[ref]['outcome'] = 'discarded'
                 report.setdefault('filtered_issues', []).append(
-                    {'sector': sector, 'stage': 'recovery', 'repair_ref': ref, 'reason': 'independently_discarded'})
+                    {'sector': sector, 'stage': 'recovery', 'repair_ref': ref, 'reason': 'independently_discarded',
+                     'known_article_ids': candidate['known_article_ids'],
+                     'decision': next((r.get('reason') for r in raw['repair_resolutions'] if r['ref'] == ref), None)})
                 continue
             rows = [i for i in raw['issues'] if i['sector'] == sector and i.get('repair_ref') == ref]
             accepted, rejected = validate_stage(rows, articles, sector, config, report, 'recovery')
@@ -209,6 +211,7 @@ def build_groups(config, sources, start, end, http, pool, articles, coverage, re
                     pending.append(candidate)
                     report.setdefault('rejected_candidates', []).append({
                         'sector': sector, 'ref': ref, 'title_ko': candidate['title_ko'],
+                        'importance': row['importance'] if type(row.get('importance')) is int else 0,
                         'known_article_ids': candidate['known_article_ids'], 'problems': problems})
                     for d in report['validation_rejections'][before:]:
                         d['repair_ref'] = ref

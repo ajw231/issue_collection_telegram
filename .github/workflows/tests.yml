@@ -23,16 +23,14 @@ jobs:
         run: |
           python - <<'PY'
           from briefing.services import Http
-          from briefing.core import clean
-          from urllib.parse import urlencode
-          import re,time
-          h=Http(18,public_cache={})
-          for rc,doc in [('20261218800784','11713868'),('20261218800679','11713670'),('20261218800972','11714381')]:
-              time.sleep(.9)
-              keys=dict(rcpNo=rc,dcmNo=doc,eleId='0',offset='0',length='0',dtd='HTML')
+          from urllib.parse import urlparse
+          import re
+          for url in ["https://investor.enphase.com/rss/sec-filings.xml","https://investors.constellationenergy.com/rss/sec-filings.xml","https://investors.canadiansolar.com/rss/sec-filings.xml","https://investors.exeloncorp.com/rss/sec-filings.xml"]:
+              host=urlparse(url).hostname
               try:
-                  raw,_,enc=h.fetch('https://dart.fss.or.kr/report/viewer.do?'+urlencode(keys),['dart.fss.or.kr'])
-                  content=raw.decode(enc,'replace')
-                  print('FILE',keys,len(content),[[clean(x)[:85] for x in re.findall('<td[^>]*>(.*?)</td>',tr,re.S|re.I)] for tr in re.findall('<tr[^>]*>(.*?)</tr>',content,re.S|re.I)][:21])
-              except Exception as e: print('FILE',type(e).__name__)
+                  raw, final, enc=Http(timeout=12).fetch(url,[host])
+                  xml=raw.decode(enc,'replace')
+                  item=re.search(r'<item\b.*?</item>',xml,re.S)
+                  print("FEED",host,len(raw),re.sub(r'\s+',' ',item.group(0) if item else xml)[:1000])
+              except Exception as e: print("FEED",host,type(e).__name__,str(e)[:35])
           PY
