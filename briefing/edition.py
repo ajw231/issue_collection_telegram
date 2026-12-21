@@ -79,7 +79,7 @@ def _issue_lines(issue, index, config):
         elif issue.get('event_type') != 'headline':
             tags.insert(0, SECTIONS.get(issue.get('event_type'), '산업·정책'))
         if issue.get('filing_at'):
-            label = '게시' if any(s['id'] == 'dart' for s in issue['sources']) else '접수'
+            label = '게시' if any(s.get('id') == 'dart' for s in issue['sources']) else '접수'
             tags.append(datetime.fromisoformat(issue['filing_at']).astimezone(KST).strftime('%m/%d %H:%M ') + label)
     if issue.get('event_type') == 'policy':
         tags.append(POLICY_STAGES.get(issue.get('policy_stage'), '진행 단계 미확인'))

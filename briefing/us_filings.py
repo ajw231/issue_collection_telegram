@@ -107,6 +107,11 @@ def _title(name, form, items):
 def _filings(data, cik, name, sectors, start, end):
     if int(data['cik']) != cik or TICKERS[name] not in data['tickers']:
         raise ValueError('SEC issuer mismatch')
+    # Reject symbol reuse for listings where a short ticker alone is ambiguous.
+    if name in ('Anthropic', 'SK하이닉스', 'Cerebras'):
+        expected = {'Anthropic': 'anthropic', 'SK하이닉스': 'skhynix', 'Cerebras': 'cerebras'}[name]
+        if expected not in re.sub('[^a-z]', '', str(data.get('name', '')).lower()):
+            raise ValueError('SEC issuer name mismatch')
     recent = data['filings']['recent']
     forms = recent['form']
     columns = ('form', 'acceptanceDateTime', 'accessionNumber')

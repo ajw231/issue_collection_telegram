@@ -128,7 +128,7 @@ def collect_kr(cfg, start, end, http):
                     continue
                 link = f'https://{HOST}/dsaf001/main.do?rcpNo={receipt}'
                 matched[receipt] = Article(
-                    digest(link + '|' + title + '|' + stamp.date().isoformat()), 'dart', 'DART', '국내', 'official', f'{issuer} | {title}', link,
+                    digest(link + '|' + title), 'dart', 'DART', '국내', 'official', f'{issuer} | {title}', link,
                     stamp.isoformat(), '', 'headline', list(sectors), 'dart',
                     discovery={s: ['filing'] for s in sectors})
             # DART's recent-disclosure view is descending by receipt time.

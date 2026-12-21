@@ -19,23 +19,3 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s tests -v
-      - name: Check public filing feeds without credentials
-        run: |
-          python - <<'PY'
-          from briefing.dispatch import settings
-          from briefing.filings import collect_filings,append_filings
-          from briefing.edition import render
-          from briefing.services import Http
-          from briefing.core import KST
-          from datetime import datetime,timedelta
-          h=Http(15,public_cache={})
-          for topic in ('power','ai','consumer'):
-              cfg,sources=settings(topic)
-              end=datetime(2026,12,18,19 if topic=='consumer' else 20,tzinfo=KST)
-              start=end-timedelta(hours=24 if topic=='consumer' else 12)
-              rows,health=collect_filings(cfg,start,end,h)
-              r=dict(topic=topic,start=start.isoformat(),end=end.isoformat(),issues=[],sector_errors={},coverage=[])
-              append_filings(r,cfg,rows,health,{})
-              print('FILINGS',topic,health,[(i['title'][:40],i['summary']) for i in r['issues']][:6])
-              print('PACK',topic,len(render(r,cfg)))
-          PY

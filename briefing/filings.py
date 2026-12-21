@@ -81,7 +81,8 @@ def append_filings(report, cfg, filings, diagnostics, sent):
             item = by_url[a.url]
             if a.id not in item['article_ids']:
                 item['article_ids'].append(a.id)
-            item['filing_at'] = a.published_at
+            if not a.origin.startswith('ir-'):
+                item['filing_at'] = a.published_at
             item['importance'] = max(score, item['importance'])
             record['decision'] = 'linked'
         else:
