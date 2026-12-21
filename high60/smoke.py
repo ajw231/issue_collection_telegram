@@ -51,6 +51,38 @@ def smoke():
     print("뉴스·공시 표본", len(docs), "실패 출처", failed)
     assert failed < 2
     assert any(bars.get(days[-1]) for bars in charts.values())
+    from .market import get, MARKET, chart, alternate_chart
+    import json, concurrent.futures
+    def compare(row):
+        code = row["itemCode"]
+        a = chart(code).get(days[-1])
+        if not a or a[0]==int(row["closePrice"].replace(",","")):
+            return
+        b = alternate_chart(code, days[0], days[-1]).get(days[-1])
+        return (code, row["stockName"], row["closePrice"],row["accumulatedTradingVolume"], row.get("localTradedAt"),(row.get("overMarketPriceInfo") or {}).get("overPrice"), a, b)
+    for market, page in (("KOSPI", 6), ("KOSDAQ", 11)):
+        raw = json.loads(get(MARKET.format(market,page)))["stocks"][:80]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            diff = [d for d in pool.map(compare,raw) if d]
+        print("시세 차이",market,len(diff),diff[:8])
+        lookup={r["itemCode"]:r for r in json.loads(get(MARKET.format(market,page)))["stocks"]}
+        for d in diff[:2]:
+            code=d[0]
+            changed=lookup.get(code,{})
+            print("시세 재확인",code,changed.get("closePrice"),changed.get("accumulatedTradingVolume"),changed.get("localTradedAt"),changed.get("marketStatus"),changed.get("overMarketPriceInfo"))
+            for u in (f"https://m.stock.naver.com/api/stock/{code}/price?pageSize=10&page=1",
+                      f"https://m.stock.naver.com/api/stock/{code}/basic",
+                      f"https://m.stock.naver.com/api/stock/{code}/integration"):
+                try:
+                    data=json.loads(get(u))
+                    if isinstance(data,list):
+                        print("참고 일자",code,str(data[0])[:500])
+                    elif "totalInfos" in data:
+                        print("참고 항목",code,str(data["totalInfos"])[:600])
+                    else:
+                        print("참고 종가",code,{k:v for k,v in data.items() if k in ("closePrice","localTradedAt","marketStatus","overMarketPriceInfo","stockExchangeType","dealTrendInfos","tradingSessionType")})
+                except Exception as e:
+                    print("참고 오류",str(e)[:55])
     profile_check(days[-1], firms)
 
 def profile_check(day, firms):
