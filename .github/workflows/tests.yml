@@ -22,15 +22,25 @@ jobs:
       - name: Check public filing feeds without credentials
         run: |
           python - <<'PY'
-          from briefing import kr_filings as kr
+          from briefing.kr_filings import collect_kr
+          from briefing.dispatch import settings, KST
           from briefing.services import Http
-          from datetime import date
-          import re
-          http=Http(timeout=14)
-          for page in (1,6):
-              url='https://dart.fss.or.kr/dsac001/search.ax?selectDate=20261218&currentPage='+str(page)+'&maxResults=100'
-              doc=http.fetch(url,['dart.fss.or.kr'])[0].decode('utf-8')
-              for row in kr._ROW.findall(doc):
-                  if kr._page('<tr>'+row+'</tr>', date(2026,12,18))[1]:
-                      print("BAD",re.sub(r'\s+',' ',row)[:820])
+          from briefing.core import clean
+          from datetime import datetime,timedelta
+          from urllib.parse import urlencode
+          import re,time
+          h=Http(10,public_cache={})
+          end=datetime(2026,12,18,20,tzinfo=KST)
+          for t in ['power','ai']:
+              rows,d=collect_kr(settings(t)[0],end-timedelta(hours=12),end,h)
+              for a in rows[:1]:
+                  doc=h.fetch(a.url,['dart.fss.or.kr'])[0].decode('utf-8','replace')
+                  print('FILE',a.title,a.url,len(doc))
+                  pos=doc.find('["dcmNo"]')
+                  print('FILE',re.sub(r'\s+',' ',doc[pos-205:pos+720])[:750] if pos!=-1 else [x[:140] for x in doc.splitlines() if 'dcmNo' in x or 'viewDoc(' in x][:6])
+                  keys=dict(re.findall(r'node\d+\["(rcpNo|dcmNo|eleId|offset|length|dtd)"\]\s*=\s*"([^"]*)"',doc[:pos+480]))
+                  if not keys:continue
+                  time.sleep(0.8)
+                  content=h.fetch('https://dart.fss.or.kr/report/viewer.do?'+urlencode(keys),['dart.fss.or.kr'])[0].decode('utf-8','replace')
+                  print('FILE',keys,len(content),[[clean(x)[:90] for x in re.findall('<td[^>]*>(.*?)</td>',tr,re.S|re.I)] for tr in re.findall('<tr[^>]*>(.*?)</tr>',content,re.S|re.I)][:24])
           PY
