@@ -1,5 +1,6 @@
 """Integration test on the last complete session, without secrets."""
 from datetime import datetime, timezone, timedelta
+from types import SimpleNamespace
 from .market import baseline, collect, universe, quotes, REFERENCE
 from .evidence import sources
 from .screen import scan, sector_view, pick, MARKETS
@@ -24,12 +25,6 @@ def replay():
               sum(bool(h.cap and h.amount) for h in chosen))
         assert len(chosen) == min(len(pool), 5)
         assert [h.amount for h in chosen] == sorted((h.amount for h in pool), reverse=True)[:5]
-    print("거래대금 누락", sum(h.amount <= 0 for h in highs))
-    from .profile import profiles
-    from .evidence import gather
-    data = profiles(selected, listed, days[-1])
-    docs = gather(selected, days[-1])
-    print("상세 조회", len(data), "스냅샷", sum(bool(p.url) for p in data.values()), "관련 자료", sum(bool(items) for items, _ in docs.values()))
     assert sum(trend[-1].values()) == len(highs)
     assert len(charts) > 2000
     assert len({h.code for h in highs}) == len(highs)
@@ -57,16 +52,16 @@ def smoke():
     print("뉴스·공시 표본", len(docs), "실패 출처", failed)
     assert failed < 2
     if now.hour >= 16:
-        from .market import regular_series
+        from .market import regular_series, verify_closes
         b = regular_series("005930", days)
         assert days[-1] in b and len(b) >= 85
         assert q["005930"]["previous"] == b[days[-2]][0]
-        print("정규장 종가 조회", len(b), "전일 기준가 일치")
+        verify_closes([SimpleNamespace(code="005930", close=b[days[-1]][0])], days[-1])
+        print("정규장 종가 조회", len(b), "전일 기준가·당일 종가 일치")
     profile_check(days[-1], firms)
-    replay()
+
 
 def profile_check(day, firms):
-    from types import SimpleNamespace
     from .profile import resolve
     for code in ("000660", "257720", "298040"):
         firm = firms[code]

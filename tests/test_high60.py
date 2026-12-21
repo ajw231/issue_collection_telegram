@@ -249,6 +249,7 @@ class PipelineTests(unittest.TestCase):
                 (report, "now_kst", lambda: eod), (report, "baseline", lambda d: (DAYS, trades)),
                 (report, "universe", lambda: (issuers, "KIND")), (market, "quotes", lambda _: quotes_),
                 (report, "urlopen", fake), (report.time, "sleep", lambda _: None),
+                (report, "verify_closes", lambda hs, day: self.assertEqual(len(hs), 10)),
                 (evidence, "sources", lambda *args: ([], 2)),
                 (report, "profiles", lambda highs, *_: {h.code: Profile("기계", "변압기", "", "") for h in highs}),
                 (report, "OUT", Path(tmp) / "out"), (report, "STATE", Path(tmp) / "state.json"),
@@ -459,3 +460,20 @@ class WeeklyTests(unittest.TestCase):
         with patch("high60.market.quotes", return_value=q):
             good, _, missing = collect(pool, DAYS, series, True)
         self.assertEqual((len(good),missing), (28,0))
+
+    def test_inconsistent_full_day_candle_stops_delivery(self):
+        from high60.market import verify_closes
+        h = sample()[0][0]
+        row = dict(localDateTime=DAYS[-1]+"153000", currentPrice=h.close, accumulatedTradingVolume=50)
+        with patch("high60.market.limited_get", return_value=json.dumps([row])):
+            verify_closes([h], DAYS[-1])
+        row.update(currentPrice=h.close+1)
+        with patch("high60.market.limited_get", return_value=json.dumps([row])), self.assertRaises(RuntimeError):
+            verify_closes([h], DAYS[-1])
+
+    def test_reverse_split_is_not_a_breakout(self):
+        from high60.market import history
+        rows = [dict(localTradedAt=d, closePrice=(500 if d==DAYS[-1] else 100),
+                     compareToPreviousClosePrice=0, accumulatedTradingVolume=10) for d in DAYS]
+        data = history(rows,DAYS,500)
+        self.assertIsNone(breakout(data,DAYS)[-1])

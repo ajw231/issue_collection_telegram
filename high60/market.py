@@ -171,6 +171,20 @@ def regular_close(code, date):
     return None
 
 
+def verify_closes(selected, date):
+    """Before delivery compare shortlisted results with a new full-session request."""
+    def matches(h):
+        try:
+            data = json.loads(limited_get(MINUTES.format(h.code, date, "0900", date)))
+            return parse_regular_minutes(data, date) == h.close
+        except (OSError, TypeError, KeyError, ValueError, OverflowError):
+            return False
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        if not all(pool.map(matches, selected)):
+            raise RuntimeError("선정 종목의 정규장 종가 재확인 필요")
+
+
 def history(rows, days, close):
     """closePrice itself can be an after-market trade. Its signed change
     uses the preceding session's regular reference, including price resets."""
@@ -184,11 +198,17 @@ def history(rows, days, close):
         volume = int(str(row["accumulatedTradingVolume"]).replace(",", ""))
         if price <= 0 or price - change <= 0 or volume < 0:
             raise ValueError("invalid daily price")
-        values[d] = (price - change, volume)
+        values[d] = (price - change, volume, price)
     result = {}
     for d, next_day in zip(days, days[1:]):
         if d in values and next_day in values:
-            result[d] = (values[next_day][0], values[d][1])
+            regular = values[next_day][0]
+            reference, volume, traded = values[d]
+            # A large reference reset (e.g. a reverse split) must not turn
+            # a change of share units into a high. Leave a gap in the window.
+            if abs(regular - reference) > reference * 0.35 and abs(regular - traded) > traded * 0.35:
+                continue
+            result[d] = (regular, volume)
     if close and days[-1] in values:
         result[days[-1]] = (close, values[days[-1]][1])
     return result

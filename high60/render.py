@@ -109,7 +109,7 @@ def detail(i, h, evidence, analysis, day, profile):
              RULE, "<b>💵 Price</b>",
              f"• 종가  <b>{h.close:,}원</b> ({h.change:+.2f}%)",
              f"• 시가총액  {amount(h.cap)}",
-             f"• 거래대금  {amount(h.amount)}{ratio}",
+             f"• 누적 거래대금  {amount(h.amount)}{ratio}",
              f"• 직전 60일 최고 종가  {h.peak:,}원  →  {(h.close / h.peak - 1)*100:+.2f}%",
              RULE, "<b>🏢 기업 개요</b>",
              "• 산업  " + esc(profile.industry),

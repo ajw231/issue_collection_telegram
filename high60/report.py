@@ -12,7 +12,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from .evidence import analyze, gather
-from .market import baseline, collect, universe
+from .market import baseline, collect, universe, verify_closes
 from .profile import profiles
 from .render import detail, summary
 from .screen import pick, previous_week, scan
@@ -169,6 +169,8 @@ def run(mode):
     if live and any(h.cap <= 0 for h in chosen):
         raise RuntimeError("선정 종목의 시가총액 누락. 재수집 필요")
     remaining = [h for h in chosen if receipt(day, h.code) not in sent]
+    if live and remaining:
+        verify_closes(remaining, day)
     firm_data = profiles(remaining, companies, day)
     evidence = gather(remaining, day)
     analysis = analyze(remaining, evidence, firm_data)
@@ -176,7 +178,8 @@ def run(mode):
           "관련 자료", sum(bool(rows) for rows, _ in evidence.values()),
           "AI 가설", sum(bool(a.logic) for a in analysis.values()))
     header = summary(day, highs, trend, coverage, previous_week(companies, bars, days))
-    header += "\n거래량은 직전 20거래일 평균 대비 · 관련 이슈는 종가 확정 전 7일 기준"
+    header += "\n거래대금·거래량은 시간외 포함 수집 시점 누적치"
+    header += "\n거래량은 직전 20거래일 평균 대비 · 이슈는 정규장 마감까지 7일 기준"
     if day != today:
         header += "\n마지막 거래일 종가를 사용했습니다."
     if not live and day != today:
