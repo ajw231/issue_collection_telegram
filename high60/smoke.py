@@ -52,6 +52,7 @@ def smoke():
     assert failed < 2
     assert any(bars.get(days[-1]) for bars in charts.values())
     profile_check(days[-1], firms)
+    replay()
 
 def profile_check(day, firms):
     from types import SimpleNamespace

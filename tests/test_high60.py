@@ -257,11 +257,12 @@ class PipelineTests(unittest.TestCase):
             self.assertNotIn("테스트", report.STATE.read_text())
             self.assertTrue(report.load(DAYS[-1])["done"])
 
-    def test_market_not_final(self):
+    def test_open_label_after_close_with_matching_prices(self):
         from high60.market import collect
         q = {"298040": {"day": DAYS[-1], "status": "OPEN", "price": 110, "volume": 500}}
-        with patch("high60.market.quotes", return_value=q), self.assertRaises(RuntimeError):
-            collect({"298040": INFO}, DAYS, {"298040": bars([110])}, True)
+        with patch("high60.market.quotes", return_value=q):
+            good, _, errors = collect({"298040": INFO}, DAYS, {"298040": bars([110])}, True)
+            self.assertEqual((len(good), errors), (1, 0))
 
     def test_session_without_prices(self):
         from high60.market import collect

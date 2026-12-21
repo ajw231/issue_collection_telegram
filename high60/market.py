@@ -167,8 +167,8 @@ def collect(companies, days, charts, live):
     target = set(listed_codes)
     if live and sum(q["volume"] > 0 for q in current.values()) < 0.9 * len(listed_codes):
         raise RuntimeError("기준일 거래량 확인 실패")
-    if live and len(current) and statuses["OPEN"] == len(current):
-        raise RuntimeError("전체 시장이 거래 중으로 표시됨")
+    # Do not use the exchange-wide OPEN label as a veto: even after
+    # the KRX close this can be OPEN for every issuer until 20:00.
 
     def valid(k):
         bar = charts.get(k, {}).get(date)
@@ -185,6 +185,11 @@ def collect(companies, days, charts, live):
             if not pending:
                 break
             if attempt:
+                print("일봉 재확인", len(pending), "가격 불일치",
+                      sum(k in current and charts.get(k, {}).get(date, (None,))[0] != current[k]["price"]
+                          for k in pending))
+                if len(pending) > 0.10 * len(target):
+                    raise RuntimeError("시세와 일봉의 대량 불일치. 다음 수집에서 재확인")
                 time.sleep(5)
             for i, (k, bars) in enumerate(zip(pending, pool.map(chart, pending)), 1):
                 charts[k] = bars
