@@ -14,9 +14,9 @@ on:
         options: [preview, send]
         default: preview
   schedule:
-    # 한국 시각 금요일 18:05, 19:35 (미발송 시 보완)
+    # 한국 시각 금요일 18:05, 20:17 (미발송 시 보완)
     - cron: '5 9 * * 5'
-    - cron: '35 10 * * 5'
+    - cron: '17 11 * * 5'
 
 permissions:
   contents: read

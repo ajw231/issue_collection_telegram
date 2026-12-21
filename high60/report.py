@@ -4,15 +4,17 @@ import json
 import os
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from collections import Counter
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from .evidence import analyze, gather
 from .market import baseline, collect, universe
-from .render import chunks, detail, summary
-from .screen import scan
+from .profile import profiles
+from .render import detail, summary
+from .screen import pick, previous_week, scan
 
 KST = timezone(timedelta(hours=9))
 STATE = Path(".state/high60.json")
@@ -99,31 +101,38 @@ def deliver(messages, state, sender=send, save=persist):
     save(state)
 
 
+def friday_window(now):
+    return now.weekday() == 4 and now.hour >= 18
+
+
 def session_end(now, live):
-    today = now.strftime("%Y%m%d")
-    if (now.hour, now.minute) < (16, 0):
-        if live:
-            raise RuntimeError("장중 발송 차단. 16시 이후 실행하세요.")
-        return (now - timedelta(days=1)).strftime("%Y%m%d")
-    return today
+    if live and not friday_window(now):
+        raise RuntimeError("발송은 한국시간 금요일 18시 이후에만 가능합니다.")
+    if now.hour < 16:
+        now = now - timedelta(days=1)
+    return now.strftime("%Y%m%d")
+
+
+def valid_week(day, now):
+    gap = (now.date() - date.fromisoformat(day)).days
+    return 0 <= gap <= now.weekday()
 
 
 def run(mode):
     now = now_kst()
     live = mode != "preview"
+    if live and not friday_window(now):
+        print("한국시간 금요일 18시 이후에만 발송합니다.")
+        return
     today = now.strftime("%Y%m%d")
     state = load(today) if live else {}
     if live:
         if state["done"]:
             print("이미 발송 완료")
             return
-        if mode == "scheduled" and not os.getenv("HIGH60_BOT_TOKEN", "").strip():
-            print("신규 봇 토큰 등록 대기. 기존 이슈 봇으로 보내지 않습니다.")
-            return
         if state["pending"]:
             if mode == "scheduled":
                 raise RuntimeError("전송 결과 불명확. 텔레그램 확인 후 수동 실행 필요")
-            # Explicit manual send retries the unresolved batch, preserving all confirmed receipts.
             state["pending"] = []
         if not re.fullmatch(r"\d+:[a-zA-Z0-9_-]{20,}", os.getenv("HIGH60_BOT_TOKEN", "").strip()):
             raise RuntimeError("HIGH60_BOT_TOKEN 확인 필요")
@@ -131,8 +140,8 @@ def run(mode):
             raise RuntimeError("기존 개인 대화방 TELEGRAM_CHAT_ID 확인 필요")
     days, seed = baseline(session_end(now, live))
     day = days[-1]
-    if live and day != today:
-        print("당일 일봉 없음. 휴장 또는 데이터 지연으로 발송 생략")
+    if live and not valid_week(day, now):
+        print("이번 주 거래일 없음. 지난주 결과를 다시 보내지 않습니다.")
         return
     companies, src = universe()
     bars, quotes, errors = collect(companies, days, seed, live)
@@ -143,21 +152,44 @@ def run(mode):
     coverage = f"{src} · {screened:,}종목 비교 · 시세 누락 {errors} · 이력 부족 {missing}"
     print(day, coverage, "신고가", len(highs))
     sent = set(state.get("sent", []))
-    remaining = [h for h in highs if receipt(day, h.code) not in sent]
+    chosen = pick(highs)
+    if live:
+        # Pin selection to the first attempt to prevent delayed quotes from
+        # changing the top five or creating extra cards after a partial failure.
+        by_key = {receipt(day, h.code): h for h in highs}
+        if state.get("sent") and "selected" in state:
+            if any(k not in by_key for k in state["selected"]):
+                raise RuntimeError("재시도 시 원래 선정 종목을 검증하지 못했습니다.")
+            chosen = [by_key[k] for k in state["selected"]]
+        else:
+            state["selected"] = [receipt(day, h.code) for h in chosen]
+    remaining = [h for h in chosen if receipt(day, h.code) not in sent]
+    firm_data = profiles(remaining, companies, day)
     evidence = gather(remaining, day)
-    analysis = analyze(remaining, evidence)
-    header = summary(day, highs, trend, coverage)
-    header += "\n거래량 배수는 직전 20일 평균 대비 · 뉴스와 공시는 장 마감 전 7일 기준"
-    if day != today and not live:
-        header += "\n과거일 미리보기는 당일 시총·거래대금이 없을 수 있습니다."
-    if remaining:
-        header += f"\n자료 기반 투자 가설 {len(analysis)}건 · 그 외는 판단 보류"
-    cards = [(receipt(day, h.code), detail(i, h, evidence[h.code], analysis.get(h.code)))
-             for i, h in enumerate(highs, 1) if receipt(day, h.code) not in sent]
-    messages = [(["summary"], header), *chunks(cards)]
+    analysis = analyze(remaining, evidence, firm_data)
+    print("상세 종목", len(remaining), "스냅샷", sum(bool(p.url) for p in firm_data.values()),
+          "관련 자료", sum(bool(rows) for rows, _ in evidence.values()),
+          "AI 가설", sum(bool(a.logic) for a in analysis.values()))
+    header = summary(day, highs, trend, coverage, previous_week(companies, bars, days))
+    header += "\n거래량은 직전 20거래일 평균 대비 · 관련 이슈는 종가 확정 전 7일 기준"
+    if day != today:
+        header += "\n마지막 거래일 종가를 사용했습니다."
+    if not live and day != today:
+        header += "\n과거일 미리보기는 시총·거래대금과 순위가 달라질 수 있습니다."
+    messages = [(["summary"], header)]
+    ranks = Counter()
+    for h in chosen:
+        ranks[h.market] += 1
+        key = receipt(day, h.code)
+        if key in sent:
+            continue
+        card = detail(ranks[h.market], h, evidence[h.code], analysis.get(h.code), day, firm_data[h.code])
+        messages.append(([key], card))
+    if any(len(text.encode("utf-16-le")) // 2 > 4000 for _, text in messages):
+        raise RuntimeError("텔레그램 발송 길이 초과")
     if not live:
         OUT.mkdir(parents=True, exist_ok=True)
-        (OUT / "preview.txt").write_text("\n\n──────────\n\n".join(b for _, b in messages), encoding="utf-8")
+        (OUT / "preview.txt").write_text("\n\n".join(b for _, b in messages), encoding="utf-8")
         return
     if now_kst().strftime("%Y%m%d") != today:
         raise RuntimeError("날짜 변경으로 발송 취소")

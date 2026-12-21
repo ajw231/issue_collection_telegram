@@ -1,6 +1,7 @@
 """Pure breakout and cross-sector calculations. All dates are KRX session keys."""
 from collections import Counter
 from dataclasses import dataclass
+from datetime import date, timedelta
 import re
 
 # Use one stable category per issuer for every day of a given comparison.
@@ -129,13 +130,14 @@ def rank(counts, name):
     return 1 + sum(v > counts[name] for v in counts.values()) if counts[name] else None
 
 
-def sector_view(trend):
+def sector_view(trend, comparison=None):
     """Ties use joint ranks. A leader needs at least two names."""
-    today, yesterday = trend[-1], trend[-2]
+    today = trend[-1]
+    yesterday = trend[-2] if comparison is None else comparison
     total = sum(today.values())
     previous_total = sum(sum(day.values()) for day in trend[:-1])
     rows = []
-    for group in set().union(*trend):
+    for group in set().union(*trend, yesterday):
         n = today[group]
         if group == "미분류":
             continue
@@ -166,3 +168,19 @@ def pick(highs):
 
     return [h for market in MARKETS
             for h in sorted((h for h in highs if h.market == market), key=order)[:5]]
+
+
+def previous_week(companies, charts, days):
+    """Last KRX close of the previous calendar week, also across year boundaries."""
+    end = date.fromisoformat(days[-1])
+    monday = end - timedelta(days=end.weekday())
+    dates = [d for d in days if monday - timedelta(days=7) <= date.fromisoformat(d) < monday]
+    if not dates:
+        return None
+    last = dates[-1]
+    i = days.index(last)
+    if i < 60:
+        return None
+    counts = Counter(sector(companies[k]) for k, bars in charts.items()
+                     if breakout(bars, days[i - 60:i + 1])[0])
+    return last, counts

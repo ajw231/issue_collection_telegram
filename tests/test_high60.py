@@ -19,10 +19,14 @@ from unittest.mock import patch
 from high60.evidence import sources, validated
 from high60.market import listed, sessions, quotes, kind_list
 from high60.report import deliver, session_end, Rejected, run
-from high60.render import summary, chunks, detail
-from high60.screen import breakout, scan, sector, sector_view
+from high60.render import summary, detail
+from high60.screen import breakout, scan, sector, sector_view, pick, previous_week
+from high60.profile import Profile, profile_for, company_summary
+from high60.report import friday_window, valid_week
+from dataclasses import replace
+from high60.evidence import Analysis
 
-DAYS = [(datetime(2026, 1, 1) + timedelta(days=i)).strftime("%Y%m%d") for i in range(85)]
+DAYS = [(datetime(2026, 1, 2) + timedelta(days=i)).strftime("%Y%m%d") for i in range(85)]
 INFO = {"ticker": "298040", "name": "효성중공업", "sector": "전기", "market": "KOSPI", "products": "변압기"}
 
 
@@ -141,14 +145,15 @@ class BriefTests(unittest.TestCase):
         self.assertFalse(validated([dict(item, source=1), dict(item, code="000000"),
                                     dict(item, logic="수익률이 오를 수 있어 매수 추천")], docs))
 
-    def test_safe_render_and_chunking(self):
+    def test_safe_render_and_fallback(self):
         h = sample()[0][0]
-        body = detail(1, h, ([], 2), None)
+        profile = Profile("전력기기", "변압기 & 전동기", "", "")
+        body = detail(1, h, ([], 2), None, DAYS[-1], profile)
         self.assertIn("수집 실패", body)
-        self.assertIn("투자 가설 보류", body)
-        batches = list(chunks([(i, body) for i in range(307)]))
-        self.assertEqual([k for keys, _ in batches for k in keys], list(range(307)))
-        self.assertTrue(all(len(s) <= 3500 for _, s in batches))
+        self.assertIn("판단 보류", body)
+        self.assertIn("변압기 &amp; 전동기", body)
+        self.assertNotIn("ticker=", body)
+        self.assertLess(len(body), 3500)
 
     def test_intraday_preview_and_guard(self):
         at = datetime(2026,12,14,11)
@@ -158,8 +163,10 @@ class BriefTests(unittest.TestCase):
 
     def test_no_fallback_to_existing_bot(self):
         with patch.dict("os.environ", {"HIGH60_BOT_TOKEN":"", "TELEGRAM_BOT_TOKEN":"old"}), \
-                patch("high60.report.load", return_value={"done":False}), patch("high60.report.send") as send:
-            run("scheduled")
+                patch("high60.report.now_kst", return_value=datetime(2026,12,18,18,5)), \
+                patch("high60.report.load", return_value={"done":False,"pending":[]}), patch("high60.report.send") as send:
+            with self.assertRaisesRegex(RuntimeError, "HIGH60_BOT_TOKEN"):
+                run("scheduled")
             send.assert_not_called()
 
     @patch("high60.report.time.sleep")
@@ -229,9 +236,9 @@ class PipelineTests(unittest.TestCase):
             sent.append(body)
             return Response()
 
-        eod = datetime.strptime(DAYS[-1] + "1700", "%Y%m%d%H%M")
+        eod = datetime.strptime(DAYS[-1] + "1805", "%Y%m%d%H%M")
         seq = [str(x) for x in range(100000, 100075)]
-        issuers = {k: dict(INFO, ticker=k, name=f"테스트 & {k}") for k in seq}
+        issuers = {k: dict(INFO, ticker=k, market="KOSPI" if int(k)%2 else "KOSDAQ", name=f"테스트 & {k}") for k in seq}
         trades = {k: bars([101 + int(k) % 4, 105]) for k in seq}
         quotes_ = {k: dict(day=DAYS[-1], price=105, cap=10**11, amount=2*10**10,
                            volume=500, status="CLOSE") for k in seq}
@@ -243,6 +250,7 @@ class PipelineTests(unittest.TestCase):
                 (report, "universe", lambda: (issuers, "KIND")), (market, "quotes", lambda _: quotes_),
                 (report, "urlopen", fake), (report.time, "sleep", lambda _: None),
                 (evidence, "sources", lambda *args: ([], 2)),
+                (report, "profiles", lambda highs, *_: {h.code: Profile("기계", "변압기", "", "") for h in highs}),
                 (report, "OUT", Path(tmp) / "out"), (report, "STATE", Path(tmp) / "state.json"),
             ]:
                 stack.enter_context(patch.object(mod, name, value))
@@ -252,8 +260,11 @@ class PipelineTests(unittest.TestCase):
             self.assertFalse(report.STATE.exists())
             report.run("scheduled")
             report.run("scheduled")
-            self.assertEqual(len(sent), 14)
-            self.assertEqual(sum(s.count("🏢") for s in sent), 75)
+            self.assertEqual(len(sent), 11)
+            self.assertEqual(sum(s.count("🏢") for s in sent), 10)
+            self.assertEqual(sum("코스피 " in s for s in sent[1:]), 5)
+            self.assertEqual(sum("코스닥 " in s for s in sent[1:]), 5)
+            self.assertIn("전체 75종목", sent[0])
             self.assertNotIn("테스트", report.STATE.read_text())
             self.assertTrue(report.load(DAYS[-1])["done"])
 
@@ -269,3 +280,89 @@ class PipelineTests(unittest.TestCase):
         q = {"298040": {"day": DAYS[-1], "status": "CLOSE", "price": 110, "volume": 0}}
         with patch("high60.market.quotes", return_value=q), self.assertRaises(RuntimeError):
             collect({"298040": INFO}, DAYS, {"298040": bars([110])}, True)
+
+
+class WeeklyTests(unittest.TestCase):
+    def test_time_gate_and_holiday_week(self):
+        self.assertFalse(friday_window(datetime(2026, 12, 24, 19)))
+        self.assertFalse(friday_window(datetime(2026, 12, 25, 17, 59)))
+        self.assertTrue(friday_window(datetime(2026, 12, 25, 18)))
+        self.assertTrue(friday_window(datetime(2026, 12, 25, 20, 17)))
+        self.assertFalse(friday_window(datetime(2026, 12, 26, 2, 0)))
+        self.assertTrue(valid_week("20261224", datetime(2026, 12, 25, 18, 5)))
+        self.assertTrue(valid_week("20261230", datetime(2027, 1, 1, 18, 5)))
+        self.assertFalse(valid_week("20261218", datetime(2026, 12, 25, 18, 5)))
+
+    def test_old_weekday_timer_cannot_send(self):
+        with patch("high60.report.now_kst", return_value=datetime(2026, 12, 21, 20)), \
+                patch("high60.report.baseline") as b:
+            run("scheduled")
+            run("send")
+            b.assert_not_called()
+
+    def test_five_per_market_turnover_first(self):
+        h = sample()[0][0]
+        pool = [replace(h, code=str(100000+i), market="KOSPI" if i < 8 else "KOSDAQ",
+                        amount=i+1, streak=i%3+1) for i in range(10)]
+        self.assertEqual([a.amount for a in pick(pool)], [8,7,6,5,4,10,9])
+        self.assertEqual(pick([]), [])
+        self.assertEqual([a.code for a in pick([replace(h, code="002010"), replace(h, code="001010")])],
+                         ["001010","002010"])
+
+    def test_weekly_history_with_two_holidays(self):
+        days = [(datetime(2026,12,24) - timedelta(days=i)).strftime("%Y%m%d") for i in range(140)]
+        days = sorted(d for d in days if datetime.strptime(d,"%Y%m%d").weekday() < 5 and d!="20261218")
+        data = {d: (100 if d!="20261217" else 102, 100) for d in days}
+        self.assertEqual(previous_week({"298040":INFO}, {"298040":data}, days),
+                         ("20261217",Counter({"전력기기":1})))
+
+    def test_profile_and_escaped_direct_link(self):
+        h = replace(sample()[0][0], code="000660", name="SK하이닉스", group="반도체",
+                    close=1350000, cap=10**15, peak=1300000)
+        snap = {"company":{"ticker":"000660","market":"KOSPI"},
+                "profile":{"businesses":[{"description":"HBM, 서버 DDR5, 기업용 SSD"}]}}
+        p = profile_for(h, {"sector":"반도체 제조업","products":"반도체"}, snap, "", "20261218")
+        self.assertIn("반도체 · 메모리", p.industry)
+        self.assertIn("클라우드", p.buyers)
+        facts = [{"event":True,"title":"수주 계약 & 신규 공급", "label":"공시", "day":"12/18",
+                  "url":"https://example.org/a?b=1&c=2"}]
+        body = detail(3,h,(facts,0),Analysis(0,"출하가 늘면 매출 증가 가능","출하량"),"20261218",p)
+        for token in ["12.18 15:30", "💵 Price", "1,350,000원","1,000조원", "주요 제품",
+                      "투자 가설", "수요처(추정)", "주가 상승 논리", "ticker=000660&amp;view=dashboard",
+                      "공시 12/18", "수주 계약 &amp; 신규 공급", "확인 지표", "🔗 스냅샷"]:
+            self.assertIn(token, body)
+        self.assertEqual(body.count("━━━━━━━━━━━━━━"),4)
+        self.assertFalse(profile_for(h,INFO,{"company":{"ticker":"000020","market":"KOSPI"}},"","20261218").url)
+
+    def test_grounded_extraction_only(self):
+        rows = [{"code":"000660","products":["HBM","다른제품"],"customers":"근거없는 고객사", "source":72}]
+        docs = {"000660":{"사업":"HBM 메모리", "기사":[],"기업자료":"주요 고객은 서버 업체"}}
+        a = validated(rows, docs)["000660"]
+        self.assertEqual(a.products, ("HBM",))
+        self.assertFalse(a.customers)
+        self.assertIsNone(a.source)
+        rows[0]["customers"] = "주요 고객은 서버 업체"
+        self.assertEqual(validated(rows, docs)["000660"].customers, "주요 고객은 서버 업체")
+
+    def test_company_overview_parser(self):
+        page = '<ul id="cmp_comment"><li>주요 제품은 <b>메모리</b>입니다.</li></ul><li>광고</li>'
+        self.assertEqual(company_summary(page.encode()), "주요 제품은 메모리입니다.")
+
+    def test_after_close_and_wrong_company_cannot_be_used(self):
+        raw = [{"items": [{"title":"효성중공업 공급계약", "datetime":"202612181532",
+                           "officeId":"123","articleId":"001"}]}]
+        with patch("high60.evidence.limited_get", side_effect=[json.dumps({"result":[]}), json.dumps(raw)]), \
+                patch("high60.evidence.supplemental_news", return_value=[]):
+            self.assertEqual(sources("298040","효성중공업","20261218"), ([],0))
+
+    def test_mismatched_quote_excluded(self):
+        from high60.market import collect
+        pool = {str(100000+i): dict(INFO, ticker=str(100000+i)) for i in range(50)}
+        series = {k:bars([110]) for k in pool}
+        q = {k:dict(day=DAYS[-1],status="OPEN",price=110,volume=500) for k in pool}
+        q["100001"]["price"] = 115
+        with patch("high60.market.quotes", return_value=q), patch("high60.market.time.sleep"), \
+                patch("high60.market.chart", return_value=bars([110])):
+            good, _, missing = collect(pool, DAYS, series, True)
+        self.assertNotIn("100001", good)
+        self.assertEqual(missing, 1)

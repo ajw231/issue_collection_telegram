@@ -52,19 +52,6 @@ def smoke():
     assert failed < 2
     assert any(bars.get(days[-1]) for bars in charts.values())
     profile_check(days[-1], firms)
-    from .market import get
-    import re
-    for url in ["https://navercomp.wisereport.co.kr/company/c1010001.aspx?cmp_cd=000660",
-                "https://finance.naver.com/item/main.naver?code=000660",
-                "https://navercomp.wisereport.co.kr/v2/company/c1010001.aspx?cmp_cd=000660"]:
-        try:
-            raw = get(url, attempts=1)
-            print("profile schema", len(raw), [key for key in re.findall(rb'(?:id|class)="([^"]{1,45})"', raw)
-                  if any(k in key.lower() for k in [b"summary",b"comment",b"brief",b"outline",b"corp",b"company"])][:25])
-        except OSError:
-            print("profile unavailable")
-    for code in ("005930", "000660", "035420"):
-        print("quote test",code,q[code]["status"],q[code]["price"] == charts[code][days[-1]][0])
 
 def profile_check(day, firms):
     from types import SimpleNamespace

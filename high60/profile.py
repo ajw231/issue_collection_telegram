@@ -10,7 +10,7 @@ from .market import limited_get
 
 SITE = "https://ajw231.github.io/stock_screener_kr/"
 SNAP = SITE + "data/snapshots/live-{}.json"
-OVERVIEW = "https://finance.naver.com/item/main.naver?code={}"
+OVERVIEW = "https://navercomp.wisereport.co.kr/company/c1010001.aspx?cmp_cd={}"
 
 
 @dataclass(frozen=True)
@@ -28,11 +28,17 @@ class SummaryParser(HTMLParser):
     def __init__(self):
         super().__init__()
         self.depth = 0
+        self.wrapper = ""
         self.paragraphs = []
         self.item = None
 
     def handle_starttag(self, tag, attrs):
-        if tag == "div" and (self.depth or dict(attrs).get("id") == "summary_info"):
+        attrs = dict(attrs)
+        if not self.depth and (attrs.get("id") == "cmp_comment" or
+                               "cmp_comment" in (attrs.get("class") or "").split()):
+            self.wrapper = tag
+            self.depth = 1
+        elif self.depth and tag == self.wrapper:
             self.depth += 1
         elif self.depth and tag == "li":
             self.item = []
@@ -45,7 +51,7 @@ class SummaryParser(HTMLParser):
         if self.depth and tag == "li" and self.item is not None:
             self.paragraphs.append(clean("".join(self.item), 240))
             self.item = None
-        if tag == "div" and self.depth:
+        if tag == self.wrapper and self.depth:
             self.depth -= 1
 
 
@@ -61,7 +67,7 @@ def company_summary(raw):
 
 # These are indicative end markets, never a claim of a sale or a customer relationship.
 END_MARKETS = [
-    (r"HBM|서버용? ?D[D]?R|DRAM|낸드플래시", "서버·PC 제조사, 클라우드 사업자"),
+    (r"HBM|서버용? ?DDR|DRAM|낸드플래시", "서버·PC 제조사, 클라우드 사업자"),
     (r"반도체.{0,12}(장비|소재|가스|검사|소켓|부품)|웨이퍼|포토레지스트", "반도체 제조·패키징 업체"),
     (r"인쇄회로|PCB|패키지기판|전자부품", "전자기기·모듈 제조사"),
     (r"발전기|변압기|차단기|배전반|전력케이블", "전력회사, 발전·산업설비 사업자"),
@@ -123,6 +129,8 @@ def profile_for(h, info, snapshot, notes, day):
     context.append(notes)
     context = clean(" ".join(context), 900)
     buyers = infer_buyers(products + " " + industry)
+    if h.group == "반도체" and re.search("DRAM|HBM|낸드플래시", products, re.I):
+        industry = "반도체 · 메모리"
     return Profile(clean(industry, 58), clean(products, 104), buyers, url,
                    context, OVERVIEW.format(h.code) if notes else "")
 
