@@ -33,6 +33,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Check Friday schedule switch
+        if: vars.ENABLE_HIGH60 == 'false'
+        run: echo "::warning::High60 scheduled delivery is paused by ENABLE_HIGH60."
       - name: Test breakout and sector logic
         run: python -m unittest discover -s tests -p 'test_high60.py' -v
       - name: Check public data formats without sending
