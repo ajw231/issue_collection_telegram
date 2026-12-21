@@ -51,33 +51,21 @@ def smoke():
     print("뉴스·공시 표본", len(docs), "실패 출처", failed)
     assert failed < 2
     assert any(bars.get(days[-1]) for bars in charts.values())
-    from .market import get, MARKET, chart, alternate_chart
-    from collections import defaultdict
-    import re,json
-    for code in ("389260","005930","000660","035420","257720"):
-        day = days[-1]
-        series=chart(code)
-        raw=get("https://fchart.stock.naver.com/sise.nhn?symbol="+code+"&timeframe=minute&count=600&requestType=0")
-        daily=defaultdict(list)
-        for d,hm,cl,vol in re.findall(rb'<item data="(\d{8})(\d{4})\|[^|]*\|[^|]*\|[^|]*\|(\d+)\|(\d+)',raw):
-            daily[d.decode()].append((hm.decode(),int(cl),int(vol)))
-        for size in (100, 60, 30):
-            try:
-                prices = json.loads(get(f"https://m.stock.naver.com/api/stock/{code}/price?pageSize={size}&page=1"))
-                break
-            except OSError:
-                continue
-        prices = {p['localTradedAt'].replace("-",""): (int(p["closePrice"].replace(",","")), int(p["compareToPreviousClosePrice"].replace(",",""))) for p in prices}
-        print("과거 시세",code,len(prices),sum(1 for i,d in enumerate(days) if i>0 and d in prices and d in series and days[i-1] in series and prices[d][0]-prices[d][1]!=series[days[i-1]][0]))
-        for d in sorted(daily)[-4:]:
-            reg=[v for v in daily[d] if v[0]<="1530"]
-            print("종가 비교",code,d,reg[-1:] or None,daily[d][-1],series.get(d),prices.get(d))
-        if code in ("389260","005930"):
-            inf=json.loads(get(f"https://m.stock.naver.com/api/stock/{code}/integration"))
-            print("종가 필드",code,[(k.get("code"),k.get("key"),k.get("value")) for k in inf.get("totalInfos",[])][:26])
-            for stamp in ("1500","0900"):
-                arr=json.loads(get(f"https://api.stock.naver.com/chart/domestic/item/{code}/minute?startDateTime={day}{stamp}&endDateTime={day}1530"))
-                print("정규장 분봉",code,stamp,len(arr),str(arr[-1:]),sum(a["accumulatedTradingVolume"] for a in arr))
+    import json
+    from .market import get
+    for code in ("000660","389260","298040","257720","005930"):
+        series={}
+        for page in [1,2]:
+            arr=json.loads(get(f"https://m.stock.naver.com/api/stock/{code}/price?pageSize=60&page={page}"))
+            print("페이지",code,page,len(arr),arr[0]["localTradedAt"],arr[-1]["localTradedAt"])
+            for row in arr:
+                k=row["localTradedAt"].replace("-","")
+                series[k]=int(row["closePrice"].replace(",",""))-int(row["compareToPreviousClosePrice"].replace(",",""))
+        if code in ("000660","389260"):
+            for i in (-1,-2,-6,-11,-30,-59,-61):
+                day=days[i]
+                data=json.loads(get(f"https://api.stock.naver.com/chart/domestic/item/{code}/minute?startDateTime={day}1500&endDateTime={day}1530"))
+                print("일자 확인",code,day,len(data),data[-1]["currentPrice"] if data else "",series.get(days[i+1]) if i<-1 else "당일")
     profile_check(days[-1], firms)
 
 def profile_check(day, firms):
