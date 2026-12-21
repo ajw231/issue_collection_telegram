@@ -22,15 +22,15 @@ jobs:
       - name: Check public filing feeds without credentials
         run: |
           python - <<'PY'
+          from briefing import kr_filings as kr
           from briefing.services import Http
-          from urllib.parse import urlparse
+          from datetime import date
           import re
-          for url in ["https://ir.amd.com/financial-information/sec-filings/rss","https://investor.vistracorp.com/sec-filings/all-sec-filings/rss","https://investor.atmeta.com/rss/SECFiling.aspx?Exchange=CIK&Symbol=0001326801","https://investor.marvell.com/sec-filings/all-sec-filings/rss","https://investors.nike.com/sec-filings/all-sec-filings/rss","https://investors.coca-colacompany.com/filings-reports/all-sec-filings/rss"]:
-              host=urlparse(url).hostname
-              try:
-                  raw, final, enc=Http(timeout=12).fetch(url,[host])
-                  xml=raw.decode(enc,'replace')
-                  item=re.search(r'<item\b.*?</item>',xml,re.S)
-                  print("FEED",host,len(raw),re.sub(r'\s+',' ',item.group(0) if item else xml)[:1000])
-              except Exception as e: print("FEED",host,type(e).__name__,str(e)[:35])
+          http=Http(timeout=14)
+          for page in (1,6):
+              url='https://dart.fss.or.kr/dsac001/search.ax?selectDate=20261218&currentPage='+str(page)+'&maxResults=100'
+              doc=http.fetch(url,['dart.fss.or.kr'])[0].decode('utf-8')
+              for row in kr._ROW.findall(doc):
+                  if kr._page('<tr>'+row+'</tr>', date(2026,12,18))[1]:
+                      print("BAD",re.sub(r'\s+',' ',row)[:820])
           PY
