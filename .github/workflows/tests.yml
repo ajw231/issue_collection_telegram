@@ -19,3 +19,20 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s tests -v
+      - name: Check public filing feeds without credentials
+        run: |
+          python - <<'PY'
+          from urllib.request import urlopen, Request
+          import re, time
+          for i, url in enumerate(['https://dart.fss.or.kr/dsac001/search.ax?selectDate=20261218&currentPage=1&maxResults=100','https://data.sec.gov/submissions/CIK0001045810.json','https://www.sec.gov/files/company_tickers.json']):
+              try:
+                  with urlopen(Request(url,headers={'User-Agent':'IssueBriefing ajw231 https://github.com/ajw231/issue_collection_telegram/issues'}),timeout=20) as r:
+                      data=r.read(2000001).decode('utf-8','replace')
+                      print("Result",i,r.status,len(data),len(re.findall('rcpNo=',data)),len(re.findall('20261218',data)))
+                      if not i:
+                          row=re.search(r'<tr[^>]*>(?:(?!</tr>).)*?rcpNo=.*?</tr>',data,re.S)
+                          print("Row",re.sub(r'\s+',' ',row.group(0))[:1500] if row else re.sub(r'\s+',' ',data)[:350])
+                          print("End",re.sub(r'\s+',' ',data)[-850:])
+              except Exception as e: print("Source",i,type(e).__name__,getattr(e,'code',0))
+              time.sleep(.5)
+          PY
