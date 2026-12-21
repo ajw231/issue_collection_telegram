@@ -143,3 +143,40 @@ class Headlines(unittest.TestCase):
         r['issues'] = [dict(article_ids=[row.id], sector='memory', importance=3) for row in (a, b)]
         finish_news(r, pool, cfg, sources, screen(pool, cfg), START, END)
         self.assertEqual([i['article_ids'] for i in r['issues']], [[b.id]])
+
+    def test_body_enrichment_and_corroboration_update_both_priority_indexes(self):
+        from briefing.__main__ import build
+        cfg, sources = dispatch.settings('power')
+        a = article('power', 9, '변압기 공급계약 체결')
+        a.published_at = START.isoformat()
+        model = Mock(calls=0, attempts=0, retries=0, responses=[], usage=[], review_diagnostics={})
+
+        def enrich_body(rows, *args):
+            self.assertEqual(len(rows), 1)
+            rows[0].id = 'after-body'
+            return rows
+
+        def audit(config, sources, start, end, http, pool, articles, coverage, result, model):
+            self.assertEqual(config['news_scores']['power'], {'after-body': 4})
+            pool[0].id = 'after-crosscheck'
+
+        with patch('briefing.__main__.collect', return_value=([a], [])), \
+             patch('briefing.__main__.enrich', side_effect=enrich_body), \
+             patch('briefing.__main__.Gemini', return_value=model), \
+             patch('briefing.__main__.build_groups', side_effect=audit):
+            result = build(cfg, sources, END, Mock(), Mock(data={'articles': {}}))
+            self.assertEqual(result['issues'][0]['article_ids'], ['after-crosscheck'])
+            a.id = 'new-feed-id'
+            result = build(cfg, sources, END, Mock(), Mock(data={'articles': {'after-crosscheck': START.isoformat()}}))
+            self.assertEqual(result['issues'], [])
+
+    def test_stale_index_entry_cannot_cancel_other_headlines(self):
+        cfg, sources = dispatch.settings('power')
+        a = article('power', 9, '변압기 공급계약 체결')
+        a.published_at = START.isoformat()
+        scores = screen([a], cfg)
+        scores['power']['old-feed-id'] = 4
+        r = report()
+        finish_news(r, [a], cfg, sources, scores, START, END)
+        self.assertEqual(r['issues'][0]['article_ids'], [a.id])
+        self.assertIn('missing_candidate', [d['outcome'] for d in r['headline_review']['decisions']])

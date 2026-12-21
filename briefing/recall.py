@@ -91,7 +91,10 @@ def finish_news(report, pool, cfg, sources, scores, start, end):
             if (sector, aid) in blocked:
                 decisions.append(dict(id=aid, sector=sector, outcome='excluded_by_audit'))
                 continue
-            a = by_id[aid]
+            a = by_id.get(aid)
+            if a is None:
+                decisions.append(dict(id=aid, sector=sector, outcome='missing_candidate'))
+                continue
             # Prefer a concrete business subject over a diversified parent name.
             match = bool(SUBJECT[sector].search(a.title))
             rank = (score, match, 'company' in a.discovery.get(sector, []))

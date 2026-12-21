@@ -153,11 +153,13 @@ def build(config, sources, now, http, journal):
     day = end.date().isoformat()
     stamp = end.isoformat() if config['window'] == 'half_day' or config.get('scenario_mode') else day
     sent = journal.data['articles']
+    def eligible(rows):
+        return [a for a in rows if a.id not in sent or
+                (sent[a.id] >= stamp and not config.get('exclude_same_window'))]
+
     if config.get('scenario_mode'):
         from .recall import screen, finish_news
-        # Apply the delivery ledger before either route, including the headline fallback.
-        pool = [a for a in pool if a.id not in sent or
-                (sent[a.id] >= stamp and not config.get('exclude_same_window'))]
+        pool = eligible(pool)
         config = dict(config, news_scores=screen(pool, config))
     selected = {}
     primary_sources = {s['id'] for s in sources if not s.get('supplemental')}
@@ -167,8 +169,12 @@ def build(config, sources, now, http, journal):
     print(f"기간 내 후보 {len(pool)}건, 본문 확인 대상 {len(selected)}건", flush=True)
     articles = enrich(list(selected.values()), sources, config, http)
     # Keep today's partially sent plan stable; only suppress completed earlier windows.
-    articles = [a for a in articles if a.id not in sent or
-                (sent[a.id] >= stamp and not config.get('exclude_same_window'))]
+    articles = eligible(articles)
+    if config.get('scenario_mode'):
+        # Resolving the publisher URL and reading the body changes Article.id in place.
+        # Let the model see the same IDs as the enriched evidence and the send ledger.
+        pool = eligible(pool)
+        config['news_scores'] = screen(pool, config)
     report = {"date": day, "window": config["window"], "start": start.isoformat(), "end": end.isoformat(),
               "window_label": f"{start:%m/%d %H:%M} ~ {end:%m/%d %H:%M} KST (종료 시각 미포함)",
               "coverage": coverage, "issues": [], "sector_errors": {}, "rejected": 0,
@@ -241,7 +247,9 @@ def build(config, sources, now, http, journal):
     report["review_diagnostics"] = model.review_diagnostics
     report["candidate_count"] = len(articles)
     if config.get('scenario_mode'):
-        finish_news(report, pool, config, sources, config['news_scores'], start, end)
+        # Cross-checking can also enrich shared candidates outside the initial sample.
+        pool = eligible(pool)
+        finish_news(report, pool, config, sources, screen(pool, config), start, end)
     return report
 
 
