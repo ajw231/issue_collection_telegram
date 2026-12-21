@@ -156,6 +156,17 @@
         "memory"
       ],
       "event_ids": []
+    },
+    "2026-12-21T20:00:00+09:00|ai": {
+      "status": "in_progress",
+      "hashes": [
+        "986d3f8d9e30a042caa8e972",
+        "6198d2b74e3401d66fd0401e"
+      ],
+      "parts": [
+        "ready",
+        "ready"
+      ]
     }
   },
   "articles": {
