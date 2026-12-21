@@ -22,17 +22,24 @@ jobs:
       - name: Check public filing feeds without credentials
         run: |
           python - <<'PY'
-          from urllib.request import urlopen, Request
-          import re, time
-          for i, url in enumerate(['https://dart.fss.or.kr/dsac001/search.ax?selectDate=20261218&currentPage=1&maxResults=100','https://data.sec.gov/submissions/CIK0001045810.json','https://www.sec.gov/files/company_tickers.json']):
-              try:
-                  with urlopen(Request(url,headers={'User-Agent':'IssueBriefing ajw231 https://github.com/ajw231/issue_collection_telegram/issues'}),timeout=20) as r:
-                      data=r.read(2000001).decode('utf-8','replace')
-                      print("Result",i,r.status,len(data),len(re.findall('rcpNo=',data)),len(re.findall('20261218',data)))
-                      if not i:
-                          row=re.search(r'<tr[^>]*>(?:(?!</tr>).)*?rcpNo=.*?</tr>',data,re.S)
-                          print("Row",re.sub(r'\s+',' ',row.group(0))[:1500] if row else re.sub(r'\s+',' ',data)[:350])
-                          print("End",re.sub(r'\s+',' ',data)[-850:])
-              except Exception as e: print("Source",i,type(e).__name__,getattr(e,'code',0))
-              time.sleep(.5)
+          import re
+          from datetime import datetime, timedelta
+          from briefing.services import Http
+          from briefing.dispatch import settings, KST
+          from briefing.kr_filings import collect_kr
+          from briefing.us_filings import collect_us
+          http=Http(timeout=12,public_cache={})
+          try:
+              rss=http.fetch('https://investor.nvidia.com/rss/SECFiling.aspx?Exchange=CIK&Symbol=0001045810',['investor.nvidia.com'],timeout=14)[0].decode('utf-8','replace')
+              print('NVIDIA',len(rss), re.sub(r'\s+',' ',rss)[:1850])
+          except Exception as e: print('NVIDIA',type(e).__name__,str(e)[:60])
+          for t in ['ai','power','consumer']:
+              cfg,_=settings(t)
+              end=datetime(2026,12,18,20,tzinfo=KST)
+              for scan in [collect_kr, collect_us]:
+                  rows,diag=scan(cfg,end-timedelta(hours=12),end,http)
+                  print('FILINGS',t,diag,[(r.title[:60],r.published_at) for r in rows[:5]])
+              if t=='ai':
+                  rows,diag=collect_kr(cfg,end+timedelta(hours=24),end+timedelta(hours=36),http)
+                  print('FILINGS weekend',diag)
           PY
