@@ -67,6 +67,17 @@
         "42a2316e06a8c30690286a67",
         "d9e780e73a9b007638c0ec90"
       ]
+    },
+    "2026-12-21T19:00:00+09:00|consumer": {
+      "status": "in_progress",
+      "hashes": [
+        "b8e9c958a84d517b47ca8562",
+        "47bd8f4a27225256ee8734d1"
+      ],
+      "parts": [
+        "ready",
+        "ready"
+      ]
     }
   },
   "articles": {
