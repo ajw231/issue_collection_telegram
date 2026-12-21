@@ -3,6 +3,7 @@ import re
 from urllib.parse import urlparse
 
 from .core import clean, parse_date
+from .dart_details import details
 from .kr_filings import collect_kr
 from .us_filings import collect_us
 
@@ -49,6 +50,12 @@ def collect_filings(cfg, start, end, http):
                 stats['invalid'] = stats.get('invalid', 0) + 1
                 continue
             items.setdefault(a.id, a)
+        if source == 'dart':
+            # Only fetch details for admitted and timestamp-checked notices.
+            extracted = details(list(items.values()), http, stats)
+            for key, lines in extracted.items():
+                items[key].text = '\n'.join(lines)
+                items[key].evidence_scope = 'body'
         print(f"{cfg['topic']} · {name} 공시 · {stats['status']} · 관심기업 {stats['matched']}건"
               f" · 조회 {stats.get('examined', stats.get('checked', 0))} · {stats.get('reason', '')}", flush=True)
     return list(items.values()), diagnostics
@@ -78,11 +85,12 @@ def append_filings(report, cfg, filings, diagnostics, sent):
             item['importance'] = max(score, item['importance'])
             record['decision'] = 'linked'
         else:
-            item = dict(sector=sectors[0], related_sectors=sectors, title=clean(a.title), summary=[],
-                        importance=score, event_type='filing', label='공시 목록 확인',
+            lines = a.text.splitlines() if a.source_id == 'dart' and a.evidence_scope == 'body' else []
+            item = dict(sector=sectors[0], related_sectors=sectors, title=clean(a.title), summary=lines,
+                        importance=score, event_type='filing', label='원문 항목 확인' if lines else '공시 목록 확인',
                         filing_at=None if a.origin.startswith('ir-') else a.published_at,
                         article_ids=[a.id], sources=[dict(id=a.source_id, name=a.source_name, region=a.region,
-                        url=a.url, published_at=a.published_at, scope='headline')])
+                        url=a.url, published_at=a.published_at, scope=a.evidence_scope)])
             by_url[a.url] = item
             report['issues'].append(item)
             record['decision'] = 'included'

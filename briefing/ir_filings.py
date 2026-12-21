@@ -18,6 +18,14 @@ FEEDS = {
     'Arista Networks': 'https://investors.arista.com/rss/SECFiling.aspx?Exchange=CIK&Symbol=0001596532',
     'AMD': 'https://ir.amd.com/financial-information/sec-filings/rss',
     'Marvell Technology': 'https://investor.marvell.com/sec-filings/all-sec-filings/rss',
+    'Broadcom': 'https://investors.broadcom.com/rss/sec-filings.xml',
+    'Applied Materials': 'https://ir.appliedmaterials.com/rss/sec-filings.xml',
+    'Silicon Motion': 'https://ir.siliconmotion.com/rss-sec-filings',
+    'Equinix': 'https://investor.equinix.com/sec-filings/all-sec-filings/rss',
+    'Enphase Energy': 'https://investor.enphase.com/rss/sec-filings.xml',
+    'Constellation Energy': 'https://investors.constellationenergy.com/rss/sec-filings.xml',
+    'Canadian Solar': 'https://investors.canadiansolar.com/rss/sec-filings.xml',
+    'Exelon': 'https://investors.exeloncorp.com/rss/sec-filings.xml',
     'Vistra': 'https://investor.vistracorp.com/sec-filings/all-sec-filings/rss',
     'Bloom Energy': 'https://investor.bloomenergy.com/rss/SECFiling.aspx?Exchange=CIK&Symbol=0001664703',
     'Nike': 'https://investors.nike.com/sec-filings/all-sec-filings/rss',
@@ -25,20 +33,34 @@ FEEDS = {
     'Walmart': 'https://stock.walmart.com/sec-filings/all-sec-filings/rss',
     'Hilton': 'https://ir.hilton.com/sec-filings/all-sec-filings/rss',
 }
-_FORM = re.compile(r'(?:^|\s+-\s+)(?:Form\s+)?((?:' + '|'.join(map(re.escape, FORMS)) + r')(?:/A)?)(?=\s|$)', re.I)
+_FORM = re.compile(r'(?:^|\s+-\s+)(?:Form\s+)?((?:' + '|'.join(map(re.escape, FORMS)) + r')(?:/A)?)(?=\s|:|$)', re.I)
 
 
 def _cutoff(text):
     # Feeds use 00:00 placeholders. Process the bulletin once its local day has closed.
-    stamp = parsedate_to_datetime(text)
-    if not stamp.tzinfo:
+    try:
+        stamp = parsedate_to_datetime(text)
+    except ValueError:
+        for fmt in ('%B %d, %Y', '%b %d, %Y', '%m/%d/%y', '%m/%d/%Y'):
+            try:
+                stamp = datetime.strptime(text.strip(), fmt)
+                break
+            except ValueError:
+                continue
+        else:
+            raise
+    if stamp.tzinfo and stamp.time() != time.min:
+        return stamp.date(), stamp.astimezone(KST)
+    if not stamp.tzinfo and stamp.time() != time.min:
         raise ValueError('Missing bulletin timezone')
     zone = stamp.tzinfo
-    if stamp.utcoffset() in (timedelta(hours=-4), timedelta(hours=-5)):
+    if zone is None or stamp.utcoffset() in (timedelta(hours=-4), timedelta(hours=-5)):
         try:
             zone = ZoneInfo('America/New_York')
         except ZoneInfoNotFoundError:
-            pass  # Minimal Windows installations may only provide the feed's UTC offset.
+            if not zone:
+                from datetime import timezone
+                zone = timezone(timedelta(hours=-5))
     end = datetime.combine(stamp.date() + timedelta(days=1), time.min, zone)
     return stamp.date(), end.astimezone(KST)
 
@@ -75,7 +97,7 @@ def _parse(raw, name, sectors, start, end):
         except (TypeError, ValueError, OverflowError):
             invalid += 1
             continue
-        accession = re.search(r'/([0-9]{10}-[0-9]{2}-[0-9]{6})(?:/|\.)', parts.path)
+        accession = re.search(r'/([0-9]{10}-[0-9]{2}-[0-9]{6})(?:/|\.|$)', parts.path)
         key = digest('sec:' + accession[1]) if accession else digest(link)
         found[key] = Article(key, 'sec', f'기업 IR · {day:%m/%d} 게시일', '해외', 'official',
                              _title(name, form, ''), link, cutoff.isoformat(), '', 'headline',
@@ -90,7 +112,7 @@ def collect_ir(cfg, start, end, http, checked=()):
             if entry and entry[0] in FEEDS and entry[0] not in checked:
                 targets.setdefault(entry[0], {})[sector] = None
     stats = dict(companies=len(targets), checked=0, matched=0, invalid=0,
-                 failed=[], time_basis='issuer_publication_day_end')
+                 failed=[], time_basis='issuer_publication_or_day_end')
 
     def read(name):
         url = FEEDS[name]

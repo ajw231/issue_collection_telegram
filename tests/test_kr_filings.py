@@ -38,6 +38,12 @@ class KoreanDisclosureTests(TestCase):
         with patch('briefing.kr_filings.time.sleep'):
             return collect_kr(CFG, start, end, self.http)
 
+    def test_attachment_date_does_not_override_daily_publication_time(self):
+        rows, stats = self.collect(page(row(1, '삼성전자'), row(2, 'LS ELECTRIC', date='2026.12.14')))
+        self.assertEqual(stats['status'], 'ok')
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(r.published_at.startswith('2026-12-21') for r in rows))
+
     def test_original_receipt_time_exact_names_and_correction(self):
         rows, stats = self.collect(page(
             row(1, '삼성전자', '20:00'), row(2, '삼성전자서비스'),

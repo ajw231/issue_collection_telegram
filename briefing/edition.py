@@ -79,7 +79,8 @@ def _issue_lines(issue, index, config):
         elif issue.get('event_type') != 'headline':
             tags.insert(0, SECTIONS.get(issue.get('event_type'), '산업·정책'))
         if issue.get('filing_at'):
-            tags.append(datetime.fromisoformat(issue['filing_at']).astimezone(KST).strftime('%m/%d %H:%M 접수'))
+            label = '게시' if any(s['id'] == 'dart' for s in issue['sources']) else '접수'
+            tags.append(datetime.fromisoformat(issue['filing_at']).astimezone(KST).strftime('%m/%d %H:%M ') + label)
     if issue.get('event_type') == 'policy':
         tags.append(POLICY_STAGES.get(issue.get('policy_stage'), '진행 단계 미확인'))
     lines.append(' · '.join(escape(t) for t in tags))
@@ -110,7 +111,7 @@ def render(report, config):
     for source in incomplete:
         notice = '일부 조회' if source['status'] == 'partial' else '조회 실패'
         if source.get('ir', {}).get('checked'):
-            notice += ' · 기업 IR 보완'
+            notice += f" · 기업 IR {source['ir']['checked']}곳 확인"
         current += '\nℹ️ ' + escape(source['name'] + ' 공시 ' + notice)
     if not report['issues']:
         if not errors and not unavailable and not incomplete:

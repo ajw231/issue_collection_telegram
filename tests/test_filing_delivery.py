@@ -43,7 +43,7 @@ class IndependentFilingTests(unittest.TestCase):
         self.assertEqual(len(r['issues']), 3)
         self.assertEqual(r['filings']['decisions'][-1]['decision'], 'routine_notice')
         text = '\n'.join(render(r, self.cfg))
-        self.assertIn('12/18 08:00 접수', text)
+        self.assertIn('12/18 08:00 게시', text)
         self.assertIn('기재정정', text)
         self.assertNotIn('소집공고', text)
         for item in notices[:3]:
@@ -52,7 +52,8 @@ class IndependentFilingTests(unittest.TestCase):
     def test_us_unavailable_korean_filing_still_in_window_and_renderable(self):
         stale = filing(2)
         stale.published_at = END.isoformat()
-        with patch('briefing.filings.collect_kr', return_value=([filing(), filing(), stale],
+        with patch('briefing.filings.details', return_value={}), \
+             patch('briefing.filings.collect_kr', return_value=([filing(), filing(), stale],
                    dict(id='dart', name='DART', status='ok', matched=3))), \
              patch('briefing.filings.collect_us', side_effect=RuntimeError('sensitive')):
             docs, health = collect_filings(self.cfg, START, END, Mock())

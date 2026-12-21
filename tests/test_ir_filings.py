@@ -69,3 +69,12 @@ class IssuerFeedTests(unittest.TestCase):
         self.assertEqual(rows, [])
         self.assertEqual(diag['status'], 'failed')
         self.assertEqual(diag['ir']['failed'], ['NVDA', 'AMD'])
+
+    def test_alternate_issuer_formats_and_missing_time(self):
+        from briefing.ir_filings import _parse
+        link = 'https://investor.enphase.com/sec-filings/sec-filing/8-k/0001234567-26-000001'
+        for date in ['Dec 17, 2026', 'December 17, 2026', '12/17/26', 'Thu, 17 Dec 2026 18:50:58 -0500']:
+            items, errors = _parse(feed('8-K: Current report', link, date), 'Enphase Energy', ['ess'], START, END)
+            self.assertEqual((len(items), errors), (1, 0))
+            self.assertEqual(items[0].id, digest('sec:0001234567-26-000001'))
+            self.assertIn('T08:50:58' if ':' in date else 'T14:00:00', items[0].published_at)
