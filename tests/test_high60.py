@@ -366,10 +366,9 @@ class WeeklyTests(unittest.TestCase):
         pool = {str(100000+i): dict(INFO, ticker=str(100000+i)) for i in range(50)}
         series = {k:bars([110]) for k in pool}
         q = {k:dict(day=DAYS[-1],status="OPEN",price=110,volume=500) for k in pool}
-        q["100001"]["price"] = 115
+        q["100001"]["previous"] = 115
         with patch("high60.market.quotes", return_value=q), patch("high60.market.time.sleep"), \
-                patch("high60.market.chart", return_value=bars([110])), \
-                patch("high60.market.alternate_chart", return_value=bars([110])):
+                patch("high60.market.regular_series", return_value=bars([110])):
             good, _, missing = collect(pool, DAYS, series, True)
         self.assertNotIn("100001", good)
         self.assertEqual(missing, 1)
@@ -408,25 +407,47 @@ class WeeklyTests(unittest.TestCase):
         self.assertEqual(get.call_count, 3)
         self.assertEqual((len(good), errors), (1, 0))
 
-    def test_stale_candle_must_be_confirmed_by_alternate_series(self):
+    def test_after_market_price_does_not_change_the_regular_close(self):
         from high60.market import collect
-        q = {"298040":dict(day=DAYS[-1], status="OPEN", price=110, volume=500)}
+        q = {"298040":dict(day=DAYS[-1], status="OPEN", price=112, cap=112000, volume=500, previous=100)}
         with patch("high60.market.quotes", return_value=q), patch("high60.market.time.sleep"), \
-                patch("high60.market.chart", return_value=bars([109])), \
-                patch("high60.market.alternate_chart", return_value=bars([110])) as second:
-            good, _, missing = collect({"298040":INFO}, DAYS, {}, True)
-        second.assert_called_once_with("298040", DAYS[0], DAYS[-1])
+                patch("high60.market.regular_series", side_effect=[{}, bars([110])]) as get:
+            good, closing, missing = collect({"298040":INFO}, DAYS, {}, True)
+        self.assertEqual(get.call_count, 2)
         self.assertEqual(good["298040"][DAYS[-1]][0], 110)
+        self.assertEqual((closing["298040"]["price"], closing["298040"]["cap"]), (110,110000))
         self.assertEqual(missing, 0)
 
-    def test_alternate_series_checks_dates_and_values(self):
-        from high60.market import alternate_chart
-        row = dict(localDate=DAYS[-1], closePrice=110.0, accumulatedTradingVolume=300)
-        for payload, result in [([row], {DAYS[-1]:(110,300)}), ([row,row], {}),
-                                ([dict(row, localDate="20270430")], {}),
-                                ([dict(row, closePrice=3.5)], {}), ([dict(row, accumulatedTradingVolume=-1)], {})]:
-            with patch("high60.market.limited_get", return_value=json.dumps(payload)):
-                self.assertEqual(alternate_chart("298040", DAYS[0], DAYS[-1]), result)
+    def test_closing_auction_not_after_hours(self):
+        from high60.market import parse_regular_minutes
+        def price(hm, v, qty=1):
+            return dict(localDateTime=DAYS[-1]+hm+"00",currentPrice=v, accumulatedTradingVolume=qty)
+        rows = [price("0900",87),price("1519",99),price("1530",100),price("1540",111),price("1959",120)]
+        self.assertEqual(parse_regular_minutes(rows, DAYS[-1]), 100)
+        self.assertEqual(parse_regular_minutes([price("1430",91),price("1530",90,0)], DAYS[-1]),91)
+        self.assertIsNone(parse_regular_minutes(rows,DAYS[-2]))
+
+    def test_regular_history_recovered_from_next_session_signed_difference(self):
+        from high60.market import history
+        days = ["20261217","20261218","20261221"]
+        rows = [dict(localTradedAt=d, closePrice=str(p), compareToPreviousClosePrice=str(diff),
+                     accumulatedTradingVolume=1000) for d,p,diff in
+                [("2026-12-21",14220,-40),("2026-12-18",14340,-210),("2026-12-17",14500,610)]]
+        values = history(rows,days,14240)
+        self.assertEqual([values[d][0] for d in days], [14550,14260,14240])
+        self.assertNotIn(days[0], history([rows[0],rows[2]],days,14240))
+        with self.assertRaises(ValueError):
+            history(rows + rows,days,14240)
+
+    def test_cannot_set_a_high_with_an_after_hours_rally(self):
+        from high60.market import history
+        data = [dict(localTradedAt=d,closePrice=100,compareToPreviousClosePrice=0,
+                     accumulatedTradingVolume=200) for d in DAYS]
+        data[-1].update(closePrice=105, compareToPreviousClosePrice=5)
+        projected = history(data,DAYS,99)
+        self.assertFalse(breakout(projected, DAYS)[-1])
+        data[-1].update(closePrice=95, compareToPreviousClosePrice=-5)
+        self.assertTrue(breakout(history(data,DAYS,103), DAYS)[-1])
 
     def test_no_trade_and_suspended_quotes_are_not_missing_history(self):
         from high60.market import collect

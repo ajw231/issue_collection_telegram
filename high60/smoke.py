@@ -24,6 +24,12 @@ def replay():
               sum(bool(h.cap and h.amount) for h in chosen))
         assert len(chosen) == min(len(pool), 5)
         assert [h.amount for h in chosen] == sorted((h.amount for h in pool), reverse=True)[:5]
+    print("거래대금 누락", sum(h.amount <= 0 for h in highs))
+    from .profile import profiles
+    from .evidence import gather
+    data = profiles(selected, listed, days[-1])
+    docs = gather(selected, days[-1])
+    print("상세 조회", len(data), "스냅샷", sum(bool(p.url) for p in data.values()), "관련 자료", sum(bool(items) for items, _ in docs.values()))
     assert sum(trend[-1].values()) == len(highs)
     assert len(charts) > 2000
     assert len({h.code for h in highs}) == len(highs)
@@ -41,7 +47,7 @@ def smoke():
     now = datetime.now(timezone(timedelta(hours=9)))
     day = now.strftime("%Y%m%d")
     firms, src = universe()
-    days, charts = baseline(day)
+    days, _ = baseline(day)
     q = quotes("KOSPI", 1)
     print("상장사", src, len(firms), "최근 일봉", days[-1])
     assert all(code in firms for code in REFERENCE)
@@ -50,23 +56,14 @@ def smoke():
     docs, failed = sources("005930", firms["005930"]["name"], days[-1])
     print("뉴스·공시 표본", len(docs), "실패 출처", failed)
     assert failed < 2
-    assert any(bars.get(days[-1]) for bars in charts.values())
-    import json
-    from .market import get
-    for code in ("000660","389260","298040","257720","005930"):
-        series={}
-        for page in [1,2]:
-            arr=json.loads(get(f"https://m.stock.naver.com/api/stock/{code}/price?pageSize=60&page={page}"))
-            print("페이지",code,page,len(arr),arr[0]["localTradedAt"],arr[-1]["localTradedAt"])
-            for row in arr:
-                k=row["localTradedAt"].replace("-","")
-                series[k]=int(row["closePrice"].replace(",",""))-int(row["compareToPreviousClosePrice"].replace(",",""))
-        if code in ("000660","389260"):
-            for i in (-1,-2,-6,-11,-30,-59,-61):
-                day=days[i]
-                data=json.loads(get(f"https://api.stock.naver.com/chart/domestic/item/{code}/minute?startDateTime={day}1500&endDateTime={day}1530"))
-                print("일자 확인",code,day,len(data),data[-1]["currentPrice"] if data else "",series.get(days[i+1]) if i<-1 else "당일")
+    if now.hour >= 16:
+        from .market import regular_series
+        b = regular_series("005930", days)
+        assert days[-1] in b and len(b) >= 85
+        assert q["005930"]["previous"] == b[days[-2]][0]
+        print("정규장 종가 조회", len(b), "전일 기준가 일치")
     profile_check(days[-1], firms)
+    replay()
 
 def profile_check(day, firms):
     from types import SimpleNamespace

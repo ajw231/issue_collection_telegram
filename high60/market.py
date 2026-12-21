@@ -48,15 +48,15 @@ def parse_chart(raw):
 
 MARKET = "https://m.stock.naver.com/api/stocks/marketValue/{}?page={}&pageSize=100"
 REFERENCE = ("005930", "000660", "035420")
-_lock = Lock()
-_last = 0.0
+_locks = (Lock(), Lock())
+_last = [0.0, 0.0]
 
 
 def limited_get(url):
-    global _last
-    with _lock:
-        time.sleep(max(0.0, _last + 0.16 - time.monotonic()))
-        _last = time.monotonic()
+    host = int(url.startswith("https://api.stock.naver.com/"))
+    with _locks[host]:
+        time.sleep(max(0.0, _last[host] + 0.16 - time.monotonic()))
+        _last[host] = time.monotonic()
     return get(url)
 
 
@@ -119,7 +119,10 @@ def quotes(market, pages=60):
         count = len(result)
         for q in items:
             code = q["itemCode"]
-            result[code] = dict(day=(q.get("localTradedAt") or "")[:10].replace("-", ""),
+            reference = None
+            if q.get("compareToPreviousClosePrice") is not None:
+                reference = number(q["closePrice"]) - number(q["compareToPreviousClosePrice"])
+            result[code] = dict(previous=reference, day=(q.get("localTradedAt") or "")[:10].replace("-", ""),
                                 price=number(q.get("closePrice")),
                                 cap=number(q.get("marketValueRaw")) or number(q.get("marketValue")) * 10**8,
                                 amount=number(q.get("accumulatedTradingValueRaw")) or
@@ -139,22 +142,76 @@ def chart(code):
         return {}
 
 
-def alternate_chart(code, start, end):
-    """A second daily series when the chart cache is stale or unavailable."""
-    url = (f"https://api.stock.naver.com/chart/domestic/item/{code}/day"
-           f"?startDateTime={start}&endDateTime={end}")
+HISTORY = "https://m.stock.naver.com/api/stock/{}/price?pageSize=60&page={}"
+MINUTES = ("https://api.stock.naver.com/chart/domestic/item/{}/minute"
+           "?startDateTime={}{}&endDateTime={}1530")
+
+
+def parse_regular_minutes(rows, date):
+    """Use the final trade of the regular session, including the closing auction."""
+    latest, price = "", None
+    for row in rows:
+        stamp = row["localDateTime"]
+        if not re.fullmatch(r"\d{14}", stamp) or not date + "090000" <= stamp <= date + "153059":
+            continue
+        value = row["currentPrice"]
+        if (stamp > latest and row["accumulatedTradingVolume"] > 0
+                and value > 0 and int(value) == value):
+            latest, price = stamp, int(value)
+    return price
+
+
+def regular_close(code, date):
+    # Most stocks have a closing print. Thinly traded names may need the full day.
+    for start in ("1500", "0900"):
+        rows = json.loads(limited_get(MINUTES.format(code, date, start, date)))
+        close = parse_regular_minutes(rows, date)
+        if close:
+            return close
+    return None
+
+
+def history(rows, days, close):
+    """closePrice itself can be an after-market trade. Its signed change
+    uses the preceding session's regular reference, including price resets."""
+    values = {}
+    for row in rows:
+        d = row["localTradedAt"].replace("-", "")
+        if d in values or not re.fullmatch(r"\d{8}", d):
+            raise ValueError("invalid daily price key")
+        price = int(str(row["closePrice"]).replace(",", ""))
+        change = int(str(row["compareToPreviousClosePrice"]).replace(",", ""))
+        volume = int(str(row["accumulatedTradingVolume"]).replace(",", ""))
+        if price <= 0 or price - change <= 0 or volume < 0:
+            raise ValueError("invalid daily price")
+        values[d] = (price - change, volume)
+    result = {}
+    for d, next_day in zip(days, days[1:]):
+        if d in values and next_day in values:
+            result[d] = (values[next_day][0], values[d][1])
+    if close and days[-1] in values:
+        result[days[-1]] = (close, values[days[-1]][1])
+    return result
+
+
+def regular_series(code, days):
     try:
-        rows = json.loads(limited_get(url))
-        series = {}
-        for row in rows:
-            day, close, volume = row["localDate"], row["closePrice"], row["accumulatedTradingVolume"]
-            if (not re.fullmatch(r"\d{8}", day) or day in series or not start <= day <= end
-                    or close <= 0 or int(close) != close or volume < 0 or int(volume) != volume):
-                return {}
-            series[day] = (int(close), int(volume))
-        return dict(sorted(series.items()))
-    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        rows = json.loads(limited_get(HISTORY.format(code, 1)))
+        if not rows:
+            return {}
+        if len(rows) == 60:
+            rows.extend(json.loads(limited_get(HISTORY.format(code, 2))))
+        close = regular_close(code, days[-1])
+        return history(rows, days, close)
+    except (OSError, TypeError, ValueError, KeyError, IndexError, AttributeError, OverflowError):
         return {}
+
+
+def at_close(q, price):
+    # The raw cap uses the last trade. Revalue its share count at the KRX close.
+    observed = q["price"]
+    cap = round(q.get("cap", 0) * price / observed) if observed > 0 else 0
+    return dict(q, price=price, cap=cap)
 
 
 def sessions(charts, end):
@@ -167,7 +224,8 @@ def sessions(charts, end):
 
 def baseline(end):
     charts = {k: chart(k) for k in REFERENCE}
-    return sessions(charts.values(), end), charts
+    # Unadjusted last trades must not leak from the calendar into the screen.
+    return sessions(charts.values(), end), {}
 
 
 def collect(companies, days, charts, live):
@@ -201,8 +259,7 @@ def collect(companies, days, charts, live):
           "시장 표시", dict(statuses), flush=True)
     if live and len(current) < 0.93 * len(listed_codes):
         raise RuntimeError("기준일과 동일한 시세가 93% 미만")
-    # Some list rows show OPEN during the NXT session. The daily bar, date
-    # and independently quoted closing price must agree, regardless of that flag.
+    # OPEN and the last traded price can both change until 20:00.
     target = {k for k in listed_codes if not live or k not in current or current[k]["volume"] > 0}
     if live and sum(q["volume"] > 0 for q in current.values()) < 0.9 * len(listed_codes):
         raise RuntimeError("기준일 거래량 확인 실패")
@@ -214,23 +271,25 @@ def collect(companies, days, charts, live):
         if not live:
             return True
         q = current.get(k)
-        return bool(q and q["price"] == bar[0] and q["volume"] > 0 and bar[1] > 0)
+        if not (q and q["price"] > 0 and q["volume"] > 0 and bar[1] > 0):
+            return False
+        prev = charts[k].get(days[-2])
+        return not q.get("previous") or bool(prev and prev[0] == q["previous"])
 
-    def refresh(k):
-        return alternate_chart(k, days[0], date)
+    def fetch(k):
+        return regular_series(k, days)
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=12) as pool:
         for attempt in range(2):
             pending = sorted(k for k in target if (not live or k in current) and not valid(k))
             if not pending:
                 break
             if attempt:
-                print("일봉 재확인", len(pending), "기준일 없음",
-                      sum(date not in charts.get(k, {}) for k in pending), "가격 불일치",
-                      sum(k in current and date in charts.get(k, {}) and
-                          charts[k][date][0] != current[k]["price"] for k in pending), flush=True)
+                print("정규장 종가 재확인", len(pending), "기준일 없음",
+                      sum(date not in charts.get(k, {}) for k in pending), flush=True)
+                if len(pending) > 0.15 * len(target) and len(target) > 50:
+                    raise RuntimeError("정규장 종가 대량 누락. 데이터 상태 재확인 필요")
                 time.sleep(5)
-            fetch = refresh if attempt else chart
             for i, (k, bars) in enumerate(zip(pending, pool.map(fetch, pending)), 1):
                 charts[k] = bars
                 if i % 500 == 0:
@@ -239,11 +298,11 @@ def collect(companies, days, charts, live):
     for market in ("KOSPI", "KOSDAQ"):
         codes = {k for k in target if companies[k]["market"] == market}
         covered = len(good.keys() & codes)
-        print(market, "종가 검증", covered, "/", len(codes), "시세 불일치",
-              sum(k in current and charts.get(k, {}).get(date, (None,))[0] != current[k]["price"]
-                  for k in codes))
+        print(market, "종가 검증", covered, "/", len(codes), "시간외 가격과 다른 종목",
+              sum(k in current and k in good and good[k][date][0] != current[k]["price"] for k in codes))
         if codes and covered < 0.97 * len(codes):
             raise RuntimeError(f"{market} 일봉 검증률 97% 미만")
     if not target or len(good) < 0.97 * len(target):
         raise RuntimeError(f"일봉 부족 {len(good)}/{len(target)}. 불완전한 순위 발송 보류")
-    return good, current, len(target) - len(good)
+    closing = {k: at_close(current[k], bars[date][0]) for k, bars in good.items() if k in current}
+    return good, closing, len(target) - len(good)
