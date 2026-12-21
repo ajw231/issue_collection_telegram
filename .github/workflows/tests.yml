@@ -29,12 +29,19 @@ jobs:
           from datetime import datetime,timedelta
           from urllib.parse import urlencode
           import re,time
-          h=Http(10,public_cache={})
+          h=Http(18,public_cache={})
           end=datetime(2026,12,18,20,tzinfo=KST)
-          for t in ['power','ai']:
+          for t in ['power','ai','consumer']:
               rows,d=collect_kr(settings(t)[0],end-timedelta(hours=12),end,h)
+              print("FILINGS",t,d)
+              from briefing.us_filings import collect_us
+              us, diag=collect_us(settings(t)[0],end-timedelta(hours=24),end,h)
+              print('FILINGS us',diag)
               for a in rows[:1]:
-                  doc=h.fetch(a.url,['dart.fss.or.kr'])[0].decode('utf-8','replace')
+                  try: doc=h.fetch(a.url,['dart.fss.or.kr'])[0].decode('utf-8','replace')
+                  except Exception as e:
+                      print('FILE failed',type(e).__name__)
+                      continue
                   print('FILE',a.title,a.url,len(doc))
                   pos=doc.find('["dcmNo"]')
                   print('FILE',re.sub(r'\s+',' ',doc[pos-205:pos+720])[:750] if pos!=-1 else [x[:140] for x in doc.splitlines() if 'dcmNo' in x or 'viewDoc(' in x][:6])

@@ -49,6 +49,11 @@ def _issuers(cfg):
 
 def _page(document, day):
     records, malformed = [], 0
+    # The daily list's clock refers to publication. The receipt column can
+    # point to the original document for attachments or the next business day.
+    dates = [clean(cells[4]) for row in _ROW.findall(document)
+             if len(cells := _CELL.findall(row)) >= 5]
+    dated_list = any(day.strftime('%Y.%m.%d') in value for value in dates)
     for row in _ROW.findall(document):
         cells = _CELL.findall(row)
         if not cells:
@@ -73,8 +78,10 @@ def _page(document, day):
             malformed += 1
             continue
         if stamp.date() != day:
-            malformed += 1
-            continue
+            if not dated_list:
+                malformed += 1
+                continue
+            stamp = datetime.combine(day, stamp.timetz())
         records.append((receipt[1], stamp, issuer, title))
     return records, malformed
 
@@ -121,7 +128,7 @@ def collect_kr(cfg, start, end, http):
                     continue
                 link = f'https://{HOST}/dsaf001/main.do?rcpNo={receipt}'
                 matched[receipt] = Article(
-                    digest(link), 'dart', 'DART', '국내', 'official', f'{issuer} | {title}', link,
+                    digest(link + '|' + title + '|' + stamp.date().isoformat()), 'dart', 'DART', '국내', 'official', f'{issuer} | {title}', link,
                     stamp.isoformat(), '', 'headline', list(sectors), 'dart',
                     discovery={s: ['filing'] for s in sectors})
             # DART's recent-disclosure view is descending by receipt time.

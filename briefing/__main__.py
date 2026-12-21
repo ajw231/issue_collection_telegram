@@ -150,6 +150,15 @@ def build(config, sources, now, http, journal):
     start, end = window_for(now, config["window"], config["cutoff_hour"])
     print("뉴스 목록 수집 중...", flush=True)
     pool, coverage = collect(sources, config, start, end, http)
+    day = end.date().isoformat()
+    stamp = end.isoformat() if config['window'] == 'half_day' or config.get('scenario_mode') else day
+    sent = journal.data['articles']
+    if config.get('scenario_mode'):
+        from .recall import screen, finish_news
+        # Apply the delivery ledger before either route, including the headline fallback.
+        pool = [a for a in pool if a.id not in sent or
+                (sent[a.id] >= stamp and not config.get('exclude_same_window'))]
+        config = dict(config, news_scores=screen(pool, config))
     selected = {}
     primary_sources = {s['id'] for s in sources if not s.get('supplemental')}
     for sector in config["sectors"]:
@@ -158,9 +167,6 @@ def build(config, sources, now, http, journal):
     print(f"기간 내 후보 {len(pool)}건, 본문 확인 대상 {len(selected)}건", flush=True)
     articles = enrich(list(selected.values()), sources, config, http)
     # Keep today's partially sent plan stable; only suppress completed earlier windows.
-    day = end.date().isoformat()
-    stamp = end.isoformat() if config['window'] == 'half_day' or config.get('scenario_mode') else day
-    sent = journal.data['articles']
     articles = [a for a in articles if a.id not in sent or
                 (sent[a.id] >= stamp and not config.get('exclude_same_window'))]
     report = {"date": day, "window": config["window"], "start": start.isoformat(), "end": end.isoformat(),
@@ -234,6 +240,8 @@ def build(config, sources, now, http, journal):
     report["model_responses"] = model.responses
     report["review_diagnostics"] = model.review_diagnostics
     report["candidate_count"] = len(articles)
+    if config.get('scenario_mode'):
+        finish_news(report, pool, config, sources, config['news_scores'], start, end)
     return report
 
 

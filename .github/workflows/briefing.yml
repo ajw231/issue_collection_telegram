@@ -77,12 +77,14 @@ jobs:
       - name: Preview live sources on explicit deployment request
         if: "!cancelled() && steps.checks.outcome == 'success' && github.event_name == 'push' && contains(github.event.head_commit.message, '[briefing-preview]')"
         env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
         run: python -m briefing.dispatch preview --topic all
       - name: Collect and deliver
         if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           POWER_BOT_TOKEN: ${{ secrets.POWER_BOT_TOKEN }}
           CONSUMER_BOT_TOKEN: ${{ secrets.CONSUMER_BOT_TOKEN }}

@@ -140,7 +140,7 @@ def _filings(data, cik, name, sectors, start, end):
     return articles, invalid
 
 
-def collect_us(cfg, start, end, http):
+def _collect_edgar(cfg, start, end, http, checked):
     """Match exact leaders to the SEC directory, then use timezone-aware acceptance times."""
     targets = {}
     for sector, details in cfg['sectors'].items():
@@ -178,6 +178,7 @@ def collect_us(cfg, start, end, http):
             collected.update({a.id: a for a in articles})
             diag['invalid'] += invalid
             diag['checked'] += 1
+            checked.add(name)
             consecutive = 0
         except (ServiceError, OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError) as err:
             diag['errors'] += 1
@@ -191,3 +192,16 @@ def collect_us(cfg, start, end, http):
     if diag['invalid'] or diag['checked'] < diag['companies']:
         diag['status'] = 'partial' if diag['checked'] else 'failed'
     return list(collected.values()), diag
+
+
+def collect_us(cfg, start, end, http):
+    """Retain SEC coverage warnings when company IR can only cover some issuers."""
+    from .ir_filings import collect_ir
+    checked = set()
+    rows, diag = _collect_edgar(cfg, start, end, http, checked)
+    if diag['status'] != 'ok':
+        extra, diag['ir'] = collect_ir(cfg, start, end, http, checked)
+        if diag['ir']['checked']:
+            rows.extend(extra)
+            diag.update(status='partial', matched=len(rows))
+    return rows, diag

@@ -395,7 +395,16 @@ def choose_review_candidates(articles, sector, config, primary_sources=None):
                 break
         if len(exploration) == slots:
             break
-    return focused[:limit - len(exploration)] + exploration
+    sampled = focused[:limit - len(exploration)] + exploration
+    scores = config.get('news_scores', {}).get(sector, {})
+    if not scores:
+        return sampled
+    # Keep discovery room for unexpected, unclassified events. All remaining
+    # priority titles are reviewed separately, even beyond this model input limit.
+    priority = sorted((a for a in eligible if a.id in scores),
+                      key=lambda a: (scores[a.id], a.published_at), reverse=True)
+    picked = priority[:max(1, limit // 2)]
+    return list({a.id: a for a in [*picked, *sampled, *priority]}.values())[:limit]
 
 
 def validate_issues(raw, articles, sector, config, diagnostics=None):
