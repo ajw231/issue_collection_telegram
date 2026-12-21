@@ -52,37 +52,30 @@ def smoke():
     assert failed < 2
     assert any(bars.get(days[-1]) for bars in charts.values())
     from .market import get, MARKET, chart, alternate_chart
-    import json, concurrent.futures
-    def compare(row):
-        code = row["itemCode"]
-        a = chart(code).get(days[-1])
-        if not a or a[0]==int(row["closePrice"].replace(",","")):
-            return
-        b = alternate_chart(code, days[0], days[-1]).get(days[-1])
-        return (code, row["stockName"], row["closePrice"],row["accumulatedTradingVolume"], row.get("localTradedAt"),(row.get("overMarketPriceInfo") or {}).get("overPrice"), a, b)
-    for market, page in (("KOSPI", 6), ("KOSDAQ", 11)):
-        raw = json.loads(get(MARKET.format(market,page)))["stocks"][:80]
-        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-            diff = [d for d in pool.map(compare,raw) if d]
-        print("시세 차이",market,len(diff),diff[:8])
-        lookup={r["itemCode"]:r for r in json.loads(get(MARKET.format(market,page)))["stocks"]}
-        for d in diff[:2]:
-            code=d[0]
-            changed=lookup.get(code,{})
-            print("시세 재확인",code,changed.get("closePrice"),changed.get("accumulatedTradingVolume"),changed.get("localTradedAt"),changed.get("marketStatus"),changed.get("overMarketPriceInfo"))
-            for u in (f"https://m.stock.naver.com/api/stock/{code}/price?pageSize=10&page=1",
-                      f"https://m.stock.naver.com/api/stock/{code}/basic",
-                      f"https://m.stock.naver.com/api/stock/{code}/integration"):
-                try:
-                    data=json.loads(get(u))
-                    if isinstance(data,list):
-                        print("참고 일자",code,str(data[0])[:500])
-                    elif "totalInfos" in data:
-                        print("참고 항목",code,str(data["totalInfos"])[:600])
-                    else:
-                        print("참고 종가",code,{k:v for k,v in data.items() if k in ("closePrice","localTradedAt","marketStatus","overMarketPriceInfo","stockExchangeType","dealTrendInfos","tradingSessionType")})
-                except Exception as e:
-                    print("참고 오류",str(e)[:55])
+    import json
+    code = "389260"
+    day = days[-1]
+    for path in (MARKET.format("KOSDAQ",4), "https://m.stock.naver.com/api/stock/"+code+"/basic",
+                 f"https://api.stock.naver.com/chart/domestic/item/{code}/minute?startDateTime={day}0900&endDateTime={day}1530",
+                 f"https://api.stock.naver.com/chart/domestic/item/{code}/minute?startDateTime={day}0900&endDateTime={day}1530&timeframe=1",
+                 f"https://fchart.stock.naver.com/sise.nhn?symbol={code}&timeframe=minute&count=600&requestType=0",
+                 f"https://m.stock.naver.com/api/stock/{code}/price?pageSize=10&page=1",
+                 f"https://polling.finance.naver.com/api/realtime/domestic/stock/{code}",
+                 f"https://api.stock.naver.com/chart/domestic/item/{code}/day?startDateTime={day}&endDateTime={day}"):
+        try:
+            raw=get(path)
+            if "fchart" in path:
+                print("분봉",str(raw[:430]),str(raw[-200:]),str(raw[raw.find((day+"1530").encode()):][:130]))
+            else:
+                data=json.loads(raw)
+                if isinstance(data,list):
+                    print("가격 상세",path,len(data),str(data[:1])[:450],str(data[-1:])[:450])
+                elif "stocks" in data:
+                    print("명세",str(next((c for c in data["stocks"] if c["itemCode"]==code),data["stocks"][0]))[:3600])
+                else:
+                    print("기타시세",str(data)[:3100])
+        except Exception as e:
+            print("상세조회 오류",path,str(e)[:90])
     profile_check(days[-1], firms)
 
 def profile_check(day, firms):
