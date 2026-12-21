@@ -51,7 +51,18 @@ def smoke():
     print("뉴스·공시 표본", len(docs), "실패 출처", failed)
     assert failed < 2
     assert any(bars.get(days[-1]) for bars in charts.values())
-    replay()
+    profile_check(days[-1], firms)
+
+def profile_check(day, firms):
+    from types import SimpleNamespace
+    from .profile import resolve
+    for code in ("000660", "257720", "298040"):
+        firm = firms[code]
+        h = SimpleNamespace(code=code, group=firm["sector"], market=firm["market"])
+        p = resolve(h, firm, day)
+        print("스냅샷 점검", code, bool(p.url), "기업 자료", len(p.notes), bool(p.source))
+        if not p.url:
+            print("스크리너 종목 페이지 확인 불가", code)
 
 
 if __name__ == "__main__":
