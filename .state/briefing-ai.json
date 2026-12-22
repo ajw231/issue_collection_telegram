@@ -206,6 +206,19 @@
         "aa3c2e1a41ddbd51c82576de",
         "a61a802d8b129f19253ae298"
       ]
+    },
+    "2026-12-22T20:00:00+09:00|ai": {
+      "status": "in_progress",
+      "hashes": [
+        "b165346e42a8ebf4faacc126",
+        "0dfa2b5a0dcdec9915cf6b32",
+        "9fabf72fc5d1a4d53fb8d669"
+      ],
+      "parts": [
+        "ready",
+        "ready",
+        "ready"
+      ]
     }
   },
   "articles": {
