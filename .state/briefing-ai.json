@@ -320,6 +320,15 @@
         "beace1aa1914e795df7e1744",
         "89101e5057d7684131741262"
       ]
+    },
+    "2026-12-24T08:00:00+09:00|ai": {
+      "status": "in_progress",
+      "hashes": [
+        "8b76ded3ca3c734879364112"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
