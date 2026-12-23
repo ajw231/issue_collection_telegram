@@ -237,6 +237,15 @@
         "c85f5bd5091564cc4983703c",
         "133e27eb64ba8b92fdb1a1ec"
       ]
+    },
+    "2026-12-23T20:00:00+09:00|power": {
+      "status": "in_progress",
+      "hashes": [
+        "212a04360de26be25e0f7ac7"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
