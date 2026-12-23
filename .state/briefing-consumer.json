@@ -139,7 +139,7 @@
       ],
       "parts": [
         "sent",
-        "ready"
+        "pending"
       ]
     }
   },
