@@ -297,7 +297,7 @@
       ],
       "parts": [
         "sent",
-        "ready"
+        "pending"
       ]
     }
   },
