@@ -298,13 +298,15 @@
       ]
     },
     "2026-12-25T08:00:00+09:00|power": {
-      "status": "in_progress",
+      "status": "complete",
       "hashes": [
         "ec731655b2ba5884c627641c"
       ],
       "parts": [
         "sent"
-      ]
+      ],
+      "failed_sectors": [],
+      "event_ids": []
     }
   },
   "articles": {
