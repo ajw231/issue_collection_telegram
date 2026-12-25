@@ -380,6 +380,15 @@
         "8d8b8d3ed5478b8747137fd4",
         "4a68ae86c3aea000482d9511"
       ]
+    },
+    "2026-12-25T20:00:00+09:00|ai": {
+      "status": "in_progress",
+      "hashes": [
+        "5c3ea3d5d03744ceba7d96f2"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
