@@ -320,6 +320,15 @@
       "event_ids": [
         "17abaf5e671207bf73637fb7"
       ]
+    },
+    "2026-12-26T08:00:00+09:00|power": {
+      "status": "in_progress",
+      "hashes": [
+        "72afd212e70fe8b2f0f49c09"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
