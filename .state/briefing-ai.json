@@ -399,13 +399,15 @@
       ]
     },
     "2026-12-26T08:00:00+09:00|ai": {
-      "status": "in_progress",
+      "status": "complete",
       "hashes": [
         "5ca00deb63163fcca1056ae3"
       ],
       "parts": [
         "sent"
-      ]
+      ],
+      "failed_sectors": [],
+      "event_ids": []
     }
   },
   "articles": {
