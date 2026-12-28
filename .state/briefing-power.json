@@ -1,19 +1,6 @@
 {
   "schema": 1,
   "deliveries": {
-    "2026-12-14T20:00:00+09:00|power": {
-      "status": "complete",
-      "hashes": [
-        "c8ae302e6fb157ca18f44930"
-      ],
-      "parts": [
-        "sent"
-      ],
-      "failed_sectors": [
-        "generation"
-      ],
-      "event_ids": []
-    },
     "2026-12-15T08:00:00+09:00|power": {
       "status": "complete",
       "hashes": [
@@ -398,12 +385,16 @@
       ]
     },
     "2026-12-29T08:00:00+09:00|power": {
-      "status": "in_progress",
+      "status": "complete",
       "hashes": [
         "dc6b1befb69e1e9ba657a95d"
       ],
       "parts": [
         "sent"
+      ],
+      "failed_sectors": [],
+      "event_ids": [
+        "233a21f8181d0d13a65b8647"
       ]
     }
   },
@@ -464,6 +455,7 @@
     "58bb36439263300b79766c64": "2026-12-28T20:00:00+09:00",
     "44addb2dd9d2747670dbfa6c": "2026-12-28T20:00:00+09:00",
     "8c2b7dce673b8107115c2f4d": "2026-12-28T20:00:00+09:00",
-    "2f1294a5e1861a42e1478680": "2026-12-28T20:00:00+09:00"
+    "2f1294a5e1861a42e1478680": "2026-12-28T20:00:00+09:00",
+    "cccfaee18eab619b3fae65e3": "2026-12-29T08:00:00+09:00"
   }
 }
