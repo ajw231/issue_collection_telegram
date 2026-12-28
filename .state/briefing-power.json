@@ -396,6 +396,15 @@
         "060f6352633ae37bf9289d20",
         "11535eed7150730ae0c122b1"
       ]
+    },
+    "2026-12-29T08:00:00+09:00|power": {
+      "status": "in_progress",
+      "hashes": [
+        "dc6b1befb69e1e9ba657a95d"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
