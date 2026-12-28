@@ -262,6 +262,15 @@
         "276a36527cd16313cfed386a",
         "9bca03376e3009ce9cfea0ca"
       ]
+    },
+    "2026-12-28T19:00:00+09:00|consumer": {
+      "status": "in_progress",
+      "hashes": [
+        "328c27a0c57cd17019137e1f"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
