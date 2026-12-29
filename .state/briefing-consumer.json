@@ -288,6 +288,15 @@
         "b2d5129f179ffbf008b5c5dc",
         "868849fc90b88070a3bec73e"
       ]
+    },
+    "2026-12-29T19:00:00+09:00|consumer": {
+      "status": "in_progress",
+      "hashes": [
+        "b6af5034fcab4998a4cc25af"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
