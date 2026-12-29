@@ -396,6 +396,15 @@
       "event_ids": [
         "233a21f8181d0d13a65b8647"
       ]
+    },
+    "2026-12-29T20:00:00+09:00|power": {
+      "status": "in_progress",
+      "hashes": [
+        "394e8040b303b9f83e6662ad"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
