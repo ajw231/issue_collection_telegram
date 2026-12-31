@@ -572,6 +572,15 @@
         "aaecfe37b89444ffb5b6ed9a",
         "52f3544c0c01d3f3b62bfa40"
       ]
+    },
+    "2027-01-01T08:00:00+09:00|ai": {
+      "status": "in_progress",
+      "hashes": [
+        "07de56926e30cc3e6f8b7079"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
