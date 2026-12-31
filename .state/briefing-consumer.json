@@ -328,6 +328,17 @@
         "1aed41808372dcb71e95df22",
         "d44499ebee242f2cb70a7e40"
       ]
+    },
+    "2026-12-31T19:00:00+09:00|consumer": {
+      "status": "in_progress",
+      "hashes": [
+        "3bbaf70816443df95de656d5",
+        "3750d2ad3ce2c3fb23113dda"
+      ],
+      "parts": [
+        "ready",
+        "ready"
+      ]
     }
   },
   "articles": {
