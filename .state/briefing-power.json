@@ -453,6 +453,15 @@
         "71851e3c718d5aa7a09e733c",
         "cb60ac19a885e42e0211bce1"
       ]
+    },
+    "2027-01-02T08:00:00+09:00|power": {
+      "status": "in_progress",
+      "hashes": [
+        "74a0a6aa42be98a5ed7b1065"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
