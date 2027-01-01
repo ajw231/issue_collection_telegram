@@ -362,6 +362,15 @@
         "0b7616a34c144ca167be9464",
         "7041fb3f2e87cdcab241de7b"
       ]
+    },
+    "2027-01-01T19:00:00+09:00|consumer": {
+      "status": "in_progress",
+      "hashes": [
+        "6fca15eb59ad03322a5bf250"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
