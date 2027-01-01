@@ -571,6 +571,15 @@
       "event_ids": [
         "7283b231f2168e598a39c7bb"
       ]
+    },
+    "2027-01-01T20:00:00+09:00|ai": {
+      "status": "in_progress",
+      "hashes": [
+        "5e98ca1435de2634188df4e1"
+      ],
+      "parts": [
+        "ready"
+      ]
     }
   },
   "articles": {
